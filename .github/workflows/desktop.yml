@@ -16,7 +16,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-24.04
+          - os: ubuntu-22.04
             artifact: localtest-desktop-linux-x86_64
             binary: localtest-desktop
           - os: windows-latest
@@ -35,9 +35,28 @@ jobs:
       - run: rustup default stable
       - run: cargo fmt --check
       - run: cargo test --locked
-      - run: cargo build --locked --release
+      - if: runner.os == 'Windows'
+        run: cargo build --locked --release
+        env:
+          RUSTFLAGS: -C target-feature=+crt-static
+      - if: runner.os == 'Linux'
+        run: |
+          cargo build --locked --release
+          bash package-linux.sh
+      - name: Assemble portable download
+        shell: bash
+        run: |
+          mkdir -p dist/portable
+          cp "target/release/${{ matrix.binary }}" README.md ../LICENSE dist/portable/
+          cp assets/fluent/LICENSE dist/portable/FLUENT-ICONS-LICENSE
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.artifact }}
-          path: desktop/target/release/${{ matrix.binary }}
+          name: ${{ matrix.artifact }}-portable
+          path: desktop/dist/portable/
+          if-no-files-found: error
+      - if: runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}-deb
+          path: desktop/dist/*.deb
           if-no-files-found: error

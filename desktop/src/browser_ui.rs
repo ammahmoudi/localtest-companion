@@ -1,6 +1,5 @@
-use crate::{share, style};
+use crate::{icons, share, style};
 use eframe::egui::{self, RichText};
-use egui_phosphor::regular as icon;
 use std::{
     sync::mpsc::{self, Receiver, TryRecvError},
     thread,
@@ -143,7 +142,10 @@ impl BrowserShare {
                     let endpoint = format!("http://127.0.0.1:{}", self.port.trim());
                     ui.label(RichText::new(&endpoint).monospace().color(p.accent));
                     if ui
-                        .button(format!("{}  Copy workspace endpoint", icon::COPY))
+                        .add(egui::Button::image_and_text(
+                            icons::copy(p.muted),
+                            "Copy workspace endpoint",
+                        ))
                         .clicked()
                     {
                         ui.ctx().copy_text(endpoint);
@@ -159,21 +161,17 @@ impl BrowserShare {
 
     pub fn render(&mut self, ui: &mut egui::Ui) {
         let p = style::Palette::from_ui(ui);
-        self.status_bar(ui);
-        ui.add_space(8.);
+        if !self.active() {
+            self.status_bar(ui);
+            ui.add_space(8.);
+        }
         style::surface(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
-                ui.label(
-                    RichText::new(format!("{}  This device", icon::BROWSER))
-                        .size(17.)
-                        .strong(),
-                );
-                ui.label(RichText::new(icon::ARROW_RIGHT).color(p.accent));
-                ui.label(
-                    RichText::new(format!("{}  Coder workspace", icon::TERMINAL_WINDOW))
-                        .size(17.)
-                        .strong(),
-                );
+                ui.add(icons::browser(p.accent));
+                ui.label(RichText::new("This device").size(17.).strong());
+                ui.add(icons::arrow_right(p.muted));
+                ui.add(icons::jobs(p.accent));
+                ui.label(RichText::new("Coder workspace").size(17.).strong());
             });
             ui.label(RichText::new("Pages stay in your browser and use this device’s network. SSH carries the browser commands.").color(p.muted));
         });
@@ -216,7 +214,7 @@ impl BrowserShare {
                     if ui
                         .add_enabled(
                             self.scan.is_none(),
-                            egui::Button::new(format!("{}  Refresh", icon::ARROWS_CLOCKWISE)),
+                            egui::Button::image_and_text(icons::refresh(p.muted), "Refresh"),
                         )
                         .clicked()
                     {
@@ -242,7 +240,7 @@ impl BrowserShare {
                 editing,
                 egui::TextEdit::singleline(&mut self.host)
                     .hint_text("e.g. dev.coder")
-                    .desired_width(300.)
+                    .desired_width(ui.available_width().min(360.))
                     .font(egui::TextStyle::Monospace),
             )
             .labelled_by(label.id);
@@ -259,27 +257,21 @@ impl BrowserShare {
                     .color(p.muted),
                 );
             }
-            ui.collapsing("Advanced", |ui| {
+            ui.horizontal_wrapped(|ui| {
                 let label = ui.label("Workspace loopback port");
                 ui.add_enabled(
                     editing,
                     egui::TextEdit::singleline(&mut self.port)
-                        .desired_width(110.)
+                        .desired_width(82.)
                         .char_limit(5)
                         .font(egui::TextStyle::Monospace),
                 )
                 .labelled_by(label.id);
-                ui.label(
-                    RichText::new(if valid_port {
-                        "Change this only if the workspace port is already in use."
-                    } else {
-                        "Enter a whole number between 1024 and 65535."
-                    })
-                    .color(if valid_port { p.muted } else { p.danger }),
-                );
             });
             if !valid_port {
-                ui.label(RichText::new("Correct the workspace port in Advanced.").color(p.danger));
+                ui.label(
+                    RichText::new("Enter a whole number between 1024 and 65535.").color(p.danger),
+                );
             }
             if editing {
                 ui.add_space(8.);
@@ -302,13 +294,14 @@ impl BrowserShare {
 
         if self.approve {
             let mut closed = false;
+            let modal_width = (ui.ctx().content_rect().width() - 48.).clamp(240., 400.);
             let result = egui::Modal::new(egui::Id::unique("browser-share-confirmation")).show(ui.ctx(), |ui| {
-                ui.set_width(385.);
+                ui.set_width(modal_width);
                 ui.label(RichText::new("Share this browser profile?").size(21.).strong());
                 ui.label(format!("Workspace: {}", self.host()));
                 if let Some(port) = self.selection { ui.label(format!("Local omp relay: {port}   ·   Workspace port: {}", self.port.trim())); }
                 ui.label("Processes in that workspace will be able to interact with this signed-in profile. Stop sharing to revoke access.");
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     if ui.button("Cancel").clicked() { closed = true; }
                     if ui.add(style::primary(ui, "Share browser profile", true)).clicked() {
                         closed = true;

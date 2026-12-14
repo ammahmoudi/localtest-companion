@@ -17,6 +17,9 @@ const OMITTED: &str = "\n[Middle of command output omitted]\n";
 const LAUNCHER: &str = r#"if command -v "$0" >/dev/null 2>&1; then exec "$0" "$@"; fi
 if [ -x "$HOME/.local/bin/$0" ]; then exec "$HOME/.local/bin/$0" "$@"; fi
 printf '%s\n' "$0 was not found on PATH or in ~/.local/bin." >&2
+if [ "$0" = localtest ]; then
+    printf '%s\n' 'Make the existing localtest executable available on this Linux system, or choose another backend.' >&2
+fi
 exit 127"#;
 
 #[derive(Clone)]
@@ -24,6 +27,7 @@ pub enum Target {
     Local,
     Wsl(String),
     Coder(String),
+    RemoteLinux(String),
 }
 
 pub struct Outcome {
@@ -60,6 +64,9 @@ impl Runner {
             }
             Target::Coder(host) if !ssh_alias(host) => {
                 return Err("Enter the SSH host alias from coder config-ssh.".into());
+            }
+            Target::RemoteLinux(host) if !ssh_alias(host) => {
+                return Err("Enter an SSH host alias for the Linux system, not a URL.".into());
             }
             _ => {}
         }
@@ -134,13 +141,18 @@ fn run(target: Target, args: &[String]) -> Outcome {
         ),
         Target::Wsl(distro) => (
             spawn_wsl(&distro, args),
-            "WSL localtest",
-            "Install WSL and its Ubuntu distribution before using Localtest.",
+            "WSL localtest via wsl.exe",
+            "Check that WSL is available on Windows, or choose another backend.",
         ),
         Target::Coder(host) => (
-            spawn_ssh(&host, args),
+            spawn_ssh(&host, SshCli::Coder, args),
             "Coder localtest-remote via OpenSSH",
             "Install the native OpenSSH client and add it to PATH.",
+        ),
+        Target::RemoteLinux(host) => (
+            spawn_ssh(&host, SshCli::Localtest, args),
+            "Remote Linux localtest via OpenSSH",
+            "Make the native OpenSSH client available on PATH, or choose another backend.",
         ),
     };
     let (mut child, mut pipe) = match spawned {
@@ -210,7 +222,12 @@ fn spawn_wsl(distro: &str, args: &[String]) -> io::Result<(Child, PipeReader)> {
     spawn(command)
 }
 
-fn spawn_ssh(host: &str, args: &[String]) -> io::Result<(Child, PipeReader)> {
+enum SshCli {
+    Coder,
+    Localtest,
+}
+
+fn spawn_ssh(host: &str, cli: SshCli, args: &[String]) -> io::Result<(Child, PipeReader)> {
     let mut command = Command::new(if cfg!(windows) { "ssh.exe" } else { "ssh" });
     command
         .arg("-T")
@@ -224,15 +241,18 @@ fn spawn_ssh(host: &str, args: &[String]) -> io::Result<(Child, PipeReader)> {
         .args(["-o", "ControlMaster=no"])
         .args(["-o", "ControlPath=none"])
         .args(["--", host])
-        .arg(remote_command(args));
+        .arg(remote_command(cli, args));
     spawn(command)
 }
 
-fn remote_command(args: &[String]) -> String {
+fn remote_command(cli: SshCli, args: &[String]) -> String {
     // OpenSSH sends a command string, not an argv. Rebuild argv in the remote shell.
     let mut command = String::from("/bin/sh -c ");
     quote_arg(&mut command, LAUNCHER);
-    command.push_str(" localtest-remote");
+    command.push_str(match cli {
+        SshCli::Coder => " localtest-remote",
+        SshCli::Localtest => " localtest",
+    });
     for arg in args {
         command.push(' ');
         quote_arg(&mut command, arg);
@@ -356,6 +376,56 @@ mod tests {
             let mut actual = String::new();
             quote_arg(&mut actual, arg);
             assert_eq!(actual, expected);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ssh_launcher_selects_fixed_cli_and_preserves_argv() {
+        use std::{fs, os::unix::fs::PermissionsExt};
+
+        struct TestBin(PathBuf);
+        impl Drop for TestBin {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+
+        let dir = env::temp_dir().join(format!("localtest-ssh-launcher-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let dir = TestBin(dir);
+        for name in ["localtest", "localtest-remote"] {
+            let path = dir.0.join(name);
+            fs::write(&path, "#!/bin/sh\nprintf '%s\\000' \"${0##*/}\" \"$@\"\n").unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+
+        let args = [
+            "",
+            "two words",
+            "a'b",
+            "$(printf injected); *",
+            "line\nbreak",
+        ]
+        .map(str::to_owned);
+        for (cli, name) in [
+            (SshCli::Localtest, "localtest"),
+            (SshCli::Coder, "localtest-remote"),
+        ] {
+            let outcome = Command::new("/bin/sh")
+                .args(["-c", &remote_command(cli, &args)])
+                .env_clear()
+                .env("PATH", &dir.0)
+                .env("HOME", &dir.0)
+                .output()
+                .unwrap();
+            assert!(outcome.status.success(), "{:?}", outcome.stderr);
+            let mut expected = Vec::new();
+            for word in std::iter::once(name).chain(args.iter().map(String::as_str)) {
+                expected.extend_from_slice(word.as_bytes());
+                expected.push(0);
+            }
+            assert_eq!(outcome.stdout, expected);
         }
     }
 

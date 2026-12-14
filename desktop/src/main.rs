@@ -1,53 +1,55 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod browser_ui;
+mod icons;
 mod localtest;
 mod projects_ui;
 mod share;
 mod style;
 
 use eframe::egui::{self, RichText};
-use egui_phosphor::regular as icon;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
     Projects,
     Browser,
     Jobs,
-    Diagnostics,
+    Settings,
 }
 
 impl Page {
-    const ALL: [Self; 4] = [Self::Projects, Self::Browser, Self::Jobs, Self::Diagnostics];
+    const ALL: [Self; 4] = [Self::Projects, Self::Browser, Self::Jobs, Self::Settings];
 
     fn label(self) -> &'static str {
         match self {
             Self::Projects => "Projects",
             Self::Browser => "Browser sharing",
             Self::Jobs => "Coder jobs",
-            Self::Diagnostics => "Diagnostics",
+            Self::Settings => "Settings",
         }
     }
 
-    fn icon(self) -> &'static str {
+    fn icon(self, color: egui::Color32) -> egui::Image<'static> {
         match self {
-            Self::Projects => icon::FOLDERS,
-            Self::Browser => icon::BROWSER,
-            Self::Jobs => icon::TERMINAL_WINDOW,
-            Self::Diagnostics => icon::WRENCH,
+            Self::Projects => icons::projects(color),
+            Self::Browser => icons::browser(color),
+            Self::Jobs => icons::jobs(color),
+            Self::Settings => icons::settings(color),
         }
     }
 
     fn description(self) -> &'static str {
         match self {
-            Self::Projects => "Run and inspect the local copies of your Coder projects.",
+            Self::Projects => "Run and inspect Coder projects on your selected Linux runtime.",
             Self::Browser => "Give a trusted workspace temporary access to Edge or Chrome.",
             Self::Jobs => "Ask a connected local project to run a registered action.",
-            Self::Diagnostics => {
-                "Check the tools available on the machine that runs your projects."
-            }
+            Self::Settings => "Choose where Localtest runs and check its tools.",
         }
     }
+}
+
+fn use_sidebar(width: f32) -> bool {
+    width >= 980.
 }
 
 struct Desktop {
@@ -59,9 +61,7 @@ struct Desktop {
 
 impl Desktop {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        let mut fonts = egui::FontDefinitions::default();
-        egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
-        cc.egui_ctx.set_fonts(fonts);
+        egui_extras::install_image_loaders(&cc.egui_ctx);
         let dark = cc
             .storage
             .and_then(|s| s.get_string("dark-mode"))
@@ -72,119 +72,132 @@ impl Desktop {
             page: Page::Projects,
             dark,
             browser: browser_ui::BrowserShare::new(cc),
-            console: projects_ui::Console::default(),
+            console: projects_ui::Console::new(cc.storage),
         }
     }
 
-    fn sidebar(&mut self, ui: &mut egui::Ui) {
-        ui.set_min_width(194.);
-        let palette = style::Palette::from_ui(ui);
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new(icon::LINK_SIMPLE_HORIZONTAL)
-                    .size(24.)
-                    .color(palette.accent),
-            );
-            ui.vertical(|ui| {
-                ui.label(RichText::new("Localtest").size(21.).strong());
-                ui.label(RichText::new("Companion").size(12.).color(palette.muted));
-            });
-        });
-        ui.add_space(28.);
-        ui.label(
-            RichText::new("Workspace tools")
-                .size(13.)
-                .color(palette.muted),
-        );
+    fn navigate(&mut self, ui: &mut egui::Ui, full_width: bool) {
+        let p = style::Palette::from_ui(ui);
         for page in Page::ALL {
             let active = page == self.page;
-            let label = format!("{}   {}", page.icon(), page.label());
-            let button = egui::Button::new("")
-                .left_text(RichText::new(label).color(if active {
-                    palette.accent
-                } else {
-                    palette.text
-                }))
-                .min_size(egui::vec2(ui.available_width(), 40.))
-                .frame_when_inactive(active)
-                .selected(active);
-            if ui.add(button).clicked() {
+            let color = if active { p.accent } else { p.text };
+            let button = if full_width {
+                egui::Button::new(())
+                    .left_text((page.icon(color), RichText::new(page.label()).color(color)))
+                    .min_size(egui::vec2(ui.available_width(), 40.))
+            } else {
+                egui::Button::image_and_text(
+                    page.icon(color),
+                    RichText::new(page.label()).color(color),
+                )
+                .min_size(egui::vec2(0., 36.))
+            };
+            if ui
+                .add(button.frame_when_inactive(active).selected(active))
+                .clicked()
+            {
                 self.page = page;
             }
         }
+    }
+
+    fn brand(&mut self, ui: &mut egui::Ui) {
+        let p = style::Palette::from_ui(ui);
+        ui.add(icons::link(p.accent));
+        ui.label(RichText::new("Localtest").size(21.).strong());
+    }
+
+    fn sidebar(&mut self, ui: &mut egui::Ui) {
+        let p = style::Palette::from_ui(ui);
+        ui.horizontal(|ui| self.brand(ui));
+        ui.label(RichText::new("Companion").size(13.).color(p.muted));
+        ui.add_space(24.);
+        self.navigate(ui, true);
         ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
             ui.label(
-                RichText::new(format!(
-                    "Desktop · {}",
-                    if cfg!(windows) { "Windows" } else { "Linux" }
-                ))
+                RichText::new(if cfg!(windows) {
+                    "Windows desktop"
+                } else {
+                    "Linux desktop"
+                })
                 .size(12.)
-                .color(palette.muted),
+                .color(p.muted),
             );
             self.theme_button(ui);
         });
     }
 
     fn theme_button(&mut self, ui: &mut egui::Ui) {
-        let label = if self.dark {
-            format!("{}  Light appearance", icon::SUN)
+        let p = style::Palette::from_ui(ui);
+        let (image, label) = if self.dark {
+            (icons::sun(p.muted), "Light appearance")
         } else {
-            format!("{}  Dark appearance", icon::MOON)
+            (icons::moon(p.muted), "Dark appearance")
         };
-        if ui.button(label).clicked() {
+        if ui
+            .add(egui::Button::image_and_text(image, label).frame_when_inactive(false))
+            .clicked()
+        {
             self.dark = !self.dark;
             style::apply(ui.ctx(), self.dark);
         }
     }
 
     fn compact_navigation(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal_wrapped(|ui| {
-            egui::ComboBox::from_id_salt("navigation")
-                .selected_text(self.page.label())
-                .show_ui(ui, |ui| {
-                    for page in Page::ALL {
-                        ui.selectable_value(&mut self.page, page, page.label());
-                    }
+        let p = style::Palette::from_ui(ui);
+        egui::Frame::new()
+            .fill(p.surface)
+            .inner_margin(egui::Margin::symmetric(12, 8))
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.horizontal_wrapped(|ui| {
+                    self.brand(ui);
+                    self.theme_button(ui);
                 });
-            self.theme_button(ui);
-        });
+                ui.horizontal_wrapped(|ui| self.navigate(ui, false));
+            });
     }
 
     fn content(&mut self, ui: &mut egui::Ui, compact: bool) {
-        let palette = style::Palette::from_ui(ui);
+        let p = style::Palette::from_ui(ui);
+        if compact {
+            self.compact_navigation(ui);
+        }
         egui::Frame::new()
-            .fill(palette.base)
-            .inner_margin(egui::Margin::same(if compact { 16 } else { 28 }))
+            .fill(p.base)
+            .inner_margin(egui::Margin::same(if compact { 12 } else { 24 }))
             .show(ui, |ui| {
-                if compact {
-                    self.compact_navigation(ui);
-                    ui.add_space(8.);
-                }
-                // Stop stays visible on every screen, even if a form or its output scrolls.
-                if self.browser.active() && self.page != Page::Browser {
+                if self.browser.active() {
                     self.browser.status_bar(ui);
                     ui.add_space(4.);
                 }
-                ui.label(RichText::new(self.page.label()).size(30.).strong());
-                ui.label(
-                    RichText::new(self.page.description())
-                        .size(15.)
-                        .color(palette.muted),
-                );
-                ui.add_space(12.);
                 egui::ScrollArea::vertical()
                     .id_salt(self.page.label())
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        ui.set_max_width(1050.);
+                        ui.set_max_width(1100.);
+                        ui.label(
+                            RichText::new(self.page.label())
+                                .size(if compact { 25. } else { 30. })
+                                .strong(),
+                        );
+                        ui.label(
+                            RichText::new(self.page.description())
+                                .size(15.)
+                                .color(p.muted),
+                        );
+                        ui.add_space(12.);
                         match self.page {
                             Page::Projects => self.console.projects(ui),
                             Page::Browser => self.browser.render(ui),
                             Page::Jobs => self.console.jobs(ui, self.browser.host()),
-                            Page::Diagnostics => self.console.diagnostics(ui),
+                            Page::Settings => self.console.diagnostics(ui),
                         }
                     });
             });
+        if self.console.take_open_settings() {
+            self.page = Page::Settings;
+        }
     }
 }
 
@@ -194,33 +207,34 @@ impl eframe::App for Desktop {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
-        let palette = style::Palette::from_ui(ui);
-        let compact = ui.available_width() < 740.;
-        if !compact {
+        let p = style::Palette::from_ui(ui);
+        let wide = use_sidebar(ui.available_width());
+        if wide {
             egui::Panel::left("localtest-sidebar")
-                .exact_size(226.)
+                .exact_size(202.)
                 .resizable(false)
                 .frame(
                     egui::Frame::new()
-                        .fill(palette.surface)
-                        .inner_margin(egui::Margin::symmetric(16, 20)),
+                        .fill(p.surface)
+                        .inner_margin(egui::Margin::symmetric(12, 16)),
                 )
                 .show(ui, |ui| self.sidebar(ui));
         }
-        egui::CentralPanel::no_frame().show(ui, |ui| self.content(ui, compact));
+        egui::CentralPanel::no_frame().show(ui, |ui| self.content(ui, !wide));
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         storage.set_string("dark-mode", self.dark.to_string());
         self.browser.save(storage);
+        self.console.save(storage);
     }
 }
 
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1080., 790.])
-            .with_min_inner_size([480., 500.]),
+            .with_inner_size([1080., 780.])
+            .with_min_inner_size([360., 380.]),
         ..Default::default()
     };
     eframe::run_native(
@@ -228,4 +242,17 @@ fn main() -> eframe::Result {
         options,
         Box::new(|cc| Ok(Box::new(Desktop::new(cc)))),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn narrow_windows_use_visible_top_navigation() {
+        for width in [360., 600., 800., 979.] {
+            assert!(!super::use_sidebar(width));
+        }
+        for width in [980., 1128., 1440.] {
+            assert!(super::use_sidebar(width));
+        }
+    }
 }
