@@ -30,6 +30,13 @@ Sharing this repository does not share your app's source or credentials.
 On Windows, the Ubuntu profile, credentials, and app live inside WSL; the browser
 can remain a Windows application.
 
+## Optional desktop app: share your browser
+
+[Localtest Desktop](desktop/README.md) runs natively on Windows and Linux.
+It lets you temporarily share an existing omp browser relay with a trusted
+Coder workspace over SSH. It is separate from application sync and the named
+command bridge; you can use it without registering a Localtest project.
+
 ## 1. Prepare Coder
 
 Run **inside the Coder workspace**. Clone this tool separately from your app:
