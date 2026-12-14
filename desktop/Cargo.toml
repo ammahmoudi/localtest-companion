@@ -2,10 +2,12 @@
 name = "localtest-desktop"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.95"
 license = "MIT"
 publish = false
 
 [dependencies]
-eframe = { version = "0.33.3", default-features = false, features = ["accesskit", "default_fonts", "glow", "persistence", "wayland", "x11"] }
+eframe = { version = "0.38.0", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "persistence", "wayland", "x11"] }
+egui-phosphor = "0.15.0"
 ureq = { version = "3.1", default-features = false, features = ["json"] }
 serde_json = "1"

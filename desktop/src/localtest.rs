@@ -1,0 +1,431 @@
+use std::{
+    env,
+    io::{self, PipeReader, Read},
+    path::PathBuf,
+    process::{Child, Command, Stdio},
+    sync::mpsc::{self, Receiver, TryRecvError},
+    thread,
+};
+
+use eframe::egui;
+
+const OUTPUT_LIMIT: usize = 256 * 1024;
+const OUTPUT_HEAD: usize = 4 * 1024;
+const OMITTED: &str = "\n[Middle of command output omitted]\n";
+
+// The caller passes a fixed CLI name as $0. User data is always in $@.
+const LAUNCHER: &str = r#"if command -v "$0" >/dev/null 2>&1; then exec "$0" "$@"; fi
+if [ -x "$HOME/.local/bin/$0" ]; then exec "$HOME/.local/bin/$0" "$@"; fi
+printf '%s\n' "$0 was not found on PATH or in ~/.local/bin." >&2
+exit 127"#;
+
+#[derive(Clone)]
+pub enum Target {
+    Local,
+    Wsl(String),
+    Coder(String),
+}
+
+pub struct Outcome {
+    pub success: bool,
+    pub output: String,
+}
+
+#[derive(Default)]
+pub struct Runner {
+    pending: Option<Receiver<Outcome>>,
+}
+
+impl Runner {
+    pub fn start(
+        &mut self,
+        ctx: &egui::Context,
+        target: Target,
+        args: Vec<String>,
+    ) -> Result<(), String> {
+        if self.busy() {
+            return Err("Wait for the current Localtest command to finish.".into());
+        }
+        match &target {
+            Target::Local if !cfg!(target_os = "linux") => {
+                return Err("Native Localtest needs Linux. On Windows, select WSL.".into());
+            }
+            Target::Wsl(_) if !cfg!(windows) => {
+                return Err("The WSL target is available on Windows only.".into());
+            }
+            Target::Wsl(distro) if distro.starts_with('-') || !no_controls(distro) => {
+                return Err(
+                    "Enter a WSL distribution name, or leave it empty for the default.".into(),
+                );
+            }
+            Target::Coder(host) if !ssh_alias(host) => {
+                return Err("Enter the SSH host alias from coder config-ssh.".into());
+            }
+            _ => {}
+        }
+
+        let (sender, receiver) = mpsc::sync_channel(1);
+        let ctx = ctx.clone();
+        thread::Builder::new()
+            .spawn(move || {
+                let outcome = run(target, &args);
+                let _ = sender.send(outcome);
+                ctx.request_repaint();
+            })
+            .map_err(|error| format!("Cannot start the Localtest background task: {error}"))?;
+        self.pending = Some(receiver);
+        Ok(())
+    }
+
+    pub fn poll(&mut self) -> Option<Outcome> {
+        let outcome = match self.pending.as_ref()?.try_recv() {
+            Ok(outcome) => outcome,
+            Err(TryRecvError::Empty) => return None,
+            Err(TryRecvError::Disconnected) => Outcome {
+                success: false,
+                output: "The Localtest background task ended without a result.".into(),
+            },
+        };
+        self.pending = None;
+        Some(outcome)
+    }
+
+    pub fn busy(&self) -> bool {
+        self.pending.is_some()
+    }
+}
+
+pub fn project_name(value: &str) -> bool {
+    let mut bytes = value.bytes();
+    value.len() <= 40
+        && bytes.next().is_some_and(|b| b.is_ascii_lowercase())
+        && bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+pub fn path_absolute(value: &str) -> bool {
+    value.starts_with('/') && no_controls(value)
+}
+
+pub fn path_relative(value: &str) -> bool {
+    !value.is_empty()
+        && !value.starts_with('/')
+        && no_controls(value)
+        && value.split('/').all(|component| component != "..")
+}
+
+pub fn ssh_alias(value: &str) -> bool {
+    !value.is_empty()
+        && !value.starts_with('-')
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b'@'))
+}
+
+fn no_controls(value: &str) -> bool {
+    !value.chars().any(char::is_control)
+}
+
+fn run(target: Target, args: &[String]) -> Outcome {
+    let (spawned, label, missing_hint) = match target {
+        Target::Local => (
+            spawn_local(args),
+            "localtest",
+            "Install the Linux companion with companion/install.sh.",
+        ),
+        Target::Wsl(distro) => (
+            spawn_wsl(&distro, args),
+            "WSL localtest",
+            "Install WSL and its Ubuntu distribution before using Localtest.",
+        ),
+        Target::Coder(host) => (
+            spawn_ssh(&host, args),
+            "Coder localtest-remote via OpenSSH",
+            "Install the native OpenSSH client and add it to PATH.",
+        ),
+    };
+    let (mut child, mut pipe) = match spawned {
+        Ok(process) => process,
+        Err(error) => {
+            let mut output = format!("Cannot start {label}: {error}");
+            if error.kind() == io::ErrorKind::NotFound {
+                append_message(&mut output, missing_hint);
+            }
+            return Outcome {
+                success: false,
+                output,
+            };
+        }
+    };
+
+    let mut capture = Capture::default();
+    let read = capture.read(&mut pipe);
+    drop(pipe);
+    let status = child.wait();
+    let mut output = capture.into_text();
+    if let Err(error) = &read {
+        append_message(
+            &mut output,
+            &format!("Could not read {label} output: {error}"),
+        );
+    }
+    let success = match status {
+        Ok(status) if status.success() => read.is_ok(),
+        Ok(status) => {
+            append_message(&mut output, &format!("{label} failed ({status})."));
+            false
+        }
+        Err(error) => {
+            append_message(&mut output, &format!("Could not wait for {label}: {error}"));
+            false
+        }
+    };
+    Outcome { success, output }
+}
+
+fn spawn_local(args: &[String]) -> io::Result<(Child, PipeReader)> {
+    let mut command = Command::new("localtest");
+    command.args(args);
+    match spawn(command) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            let Some(home) = env::var_os("HOME").filter(|home| !home.is_empty()) else {
+                return Err(error);
+            };
+            let mut command = Command::new(PathBuf::from(home).join(".local/bin/localtest"));
+            command.args(args);
+            spawn(command)
+        }
+        result => result,
+    }
+}
+
+fn spawn_wsl(distro: &str, args: &[String]) -> io::Result<(Child, PipeReader)> {
+    let mut command = Command::new("wsl.exe");
+    if !distro.is_empty() {
+        command.args(["--distribution", distro]);
+    }
+    command
+        .env("WSL_UTF8", "1")
+        .args(["--exec", "/bin/sh", "-c", LAUNCHER, "localtest"])
+        .args(args);
+    spawn(command)
+}
+
+fn spawn_ssh(host: &str, args: &[String]) -> io::Result<(Child, PipeReader)> {
+    let mut command = Command::new(if cfg!(windows) { "ssh.exe" } else { "ssh" });
+    command
+        .arg("-T")
+        .args(["-o", "BatchMode=yes"])
+        .args(["-o", "ConnectTimeout=12"])
+        .args(["-o", "ServerAliveInterval=15"])
+        .args(["-o", "ServerAliveCountMax=2"])
+        .args(["-o", "ClearAllForwardings=yes"])
+        .args(["-o", "ForwardAgent=no"])
+        .args(["-o", "ForwardX11=no"])
+        .args(["-o", "ControlMaster=no"])
+        .args(["-o", "ControlPath=none"])
+        .args(["--", host])
+        .arg(remote_command(args));
+    spawn(command)
+}
+
+fn remote_command(args: &[String]) -> String {
+    // OpenSSH sends a command string, not an argv. Rebuild argv in the remote shell.
+    let mut command = String::from("/bin/sh -c ");
+    quote_arg(&mut command, LAUNCHER);
+    command.push_str(" localtest-remote");
+    for arg in args {
+        command.push(' ');
+        quote_arg(&mut command, arg);
+    }
+    command
+}
+
+fn quote_arg(command: &mut String, arg: &str) {
+    command.push('\'');
+    for (index, part) in arg.split('\'').enumerate() {
+        if index != 0 {
+            command.push_str("'\\''");
+        }
+        command.push_str(part);
+    }
+    command.push('\'');
+}
+
+fn spawn(mut command: Command) -> io::Result<(Child, PipeReader)> {
+    // One pipe drains both streams while retaining the broker's early job ID.
+    let (reader, writer) = io::pipe()?;
+    command
+        .stdin(Stdio::null())
+        .stdout(writer.try_clone()?)
+        .stderr(writer);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let child = command.spawn()?;
+    // Dropping Command closes our write handles before the caller waits for EOF.
+    Ok((child, reader))
+}
+
+fn append_message(output: &mut String, message: &str) {
+    if !output.is_empty() && !output.ends_with('\n') {
+        output.push('\n');
+    }
+    output.push_str(message);
+}
+
+#[derive(Default)]
+struct Capture {
+    bytes: Vec<u8>,
+    // When truncated, the bytes after the preserved head form a ring buffer.
+    next_tail: Option<usize>,
+}
+
+impl Capture {
+    fn read(&mut self, reader: &mut impl Read) -> io::Result<()> {
+        let mut buf = [0; 8192];
+        loop {
+            match reader.read(&mut buf) {
+                Ok(0) => return Ok(()),
+                Ok(count) => self.push(&buf[..count]),
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
+    fn push(&mut self, bytes: &[u8]) {
+        let room = (OUTPUT_LIMIT - self.bytes.len()).min(bytes.len());
+        self.bytes.extend_from_slice(&bytes[..room]);
+        let overflow = &bytes[room..];
+        if overflow.is_empty() {
+            return;
+        }
+
+        let tail = &mut self.bytes[OUTPUT_HEAD..];
+        if overflow.len() >= tail.len() {
+            let skip = overflow.len() - tail.len();
+            tail.copy_from_slice(&overflow[skip..]);
+            self.next_tail = Some(0);
+        } else {
+            let next = self.next_tail.unwrap_or(0);
+            let (before, after) = tail.split_at_mut(next);
+            let first = after.len().min(overflow.len());
+            after[..first].copy_from_slice(&overflow[..first]);
+            before[..overflow.len() - first].copy_from_slice(&overflow[first..]);
+            self.next_tail = Some((next + overflow.len()) % tail.len());
+        }
+    }
+
+    fn into_text(mut self) -> String {
+        let Some(next) = self.next_tail else {
+            return match String::from_utf8(self.bytes) {
+                Ok(text) => text,
+                Err(error) => String::from_utf8_lossy(error.as_bytes()).into_owned(),
+            };
+        };
+        let (head, tail) = self.bytes.split_at_mut(OUTPUT_HEAD);
+        tail.rotate_left(next);
+        let head = String::from_utf8_lossy(head);
+        let tail = String::from_utf8_lossy(tail);
+        let mut output = String::with_capacity(head.len() + OMITTED.len() + tail.len());
+        output.push_str(&head);
+        output.push_str(OMITTED);
+        output.push_str(&tail);
+        output
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ssh_quotes_each_argument_as_a_single_posix_word() {
+        for (arg, expected) in [
+            ("", "''"),
+            ("space and\ttab", "'space and\ttab'"),
+            ("'", "''\\'''"),
+            ("a''b", "'a'\\'''\\''b'"),
+            (
+                "--flag=\"$HOME\"; \\path\n$(literal)",
+                "'--flag=\"$HOME\"; \\path\n$(literal)'",
+            ),
+        ] {
+            let mut actual = String::new();
+            quote_arg(&mut actual, arg);
+            assert_eq!(actual, expected);
+        }
+    }
+
+    #[test]
+    fn names_and_aliases_follow_cli_limits() {
+        assert!(project_name("a"));
+        assert!(project_name("demo-2"));
+        assert!(project_name(&"a".repeat(40)));
+        assert!(!project_name(&"a".repeat(41)));
+        for bad in ["", "-app", "3app", "App", "a_b", "a/b", "á", "app\n"] {
+            assert!(!project_name(bad), "accepted {bad:?}");
+        }
+        assert!(ssh_alias("dev_user@workspace-2.coder"));
+        for bad in [
+            "",
+            "-Fconfig",
+            "coder local",
+            "dev;ls",
+            "a/b",
+            "host:22",
+            "a\n",
+        ] {
+            assert!(!ssh_alias(bad), "accepted {bad:?}");
+        }
+    }
+
+    #[test]
+    fn paths_are_linux_paths_with_no_relative_traversal() {
+        assert!(path_absolute("/home/coder/My Workspace"));
+        assert!(path_relative("."));
+        assert!(path_relative("./named directory/version..2"));
+        for bad in ["", "relative", "~/src", "C:/src", "/a\0b", "/a\nb"] {
+            assert!(!path_absolute(bad), "accepted {bad:?}");
+        }
+        for bad in ["", "/etc", "..", "./../app", "app/..", "a/../b", "a\rb"] {
+            assert!(!path_relative(bad), "accepted {bad:?}");
+        }
+    }
+
+    #[test]
+    fn output_keeps_job_id_and_final_lines_after_overflow() {
+        let mut capture = Capture::default();
+        let id = "Ubuntu job 1a2b: demo/test\n";
+        let head = format!("{id}{}", "h".repeat(OUTPUT_HEAD - id.len()));
+        let tail_len = OUTPUT_LIMIT - OUTPUT_HEAD;
+        capture.push(head.as_bytes());
+        capture.push(&vec![b'a'; tail_len + 9]);
+        capture.push(&vec![b'b'; tail_len - 10]);
+        capture.push(b"end of command\n");
+
+        let output = capture.into_text();
+        assert_eq!(
+            output,
+            format!(
+                "{head}{OMITTED}{}end of command\n",
+                "b".repeat(tail_len - 15)
+            ),
+        );
+    }
+
+    #[test]
+    fn exact_limit_keeps_unsplit_utf8_without_an_omission_marker() {
+        let mut capture = Capture::default();
+        let expected = format!(
+            "{}é{}",
+            "h".repeat(OUTPUT_HEAD - 1),
+            "t".repeat(OUTPUT_LIMIT - OUTPUT_HEAD - 1)
+        );
+        capture.push(&expected.as_bytes()[..OUTPUT_HEAD]);
+        capture.push(&expected.as_bytes()[OUTPUT_HEAD..]);
+        assert_eq!(capture.into_text(), expected);
+    }
+}
