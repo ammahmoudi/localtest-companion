@@ -1,6 +1,6 @@
 use std::{
     env,
-    io::{self, PipeReader, Read},
+    io::{self, PipeReader, Read, Write},
     path::PathBuf,
     process::{Child, Command, Stdio},
     sync::mpsc::{self, Receiver, TryRecvError},
@@ -49,35 +49,36 @@ impl Runner {
         target: Target,
         args: Vec<String>,
     ) -> Result<(), String> {
+        validate_target(&target)?;
+        self.start_worker(ctx, move || run(target, &args))
+    }
+
+    pub fn setup(
+        &mut self,
+        ctx: &egui::Context,
+        runtime: Target,
+        coder: String,
+    ) -> Result<(), String> {
+        validate_target(&runtime)?;
+        if Destination::parse(&coder).is_none() {
+            return Err(DESTINATION_HELP.into());
+        }
+        self.start_worker(ctx, move || setup_pair(runtime, &coder))
+    }
+
+    fn start_worker(
+        &mut self,
+        ctx: &egui::Context,
+        work: impl FnOnce() -> Outcome + Send + 'static,
+    ) -> Result<(), String> {
         if self.busy() {
             return Err("Wait for the current Localtest command to finish.".into());
         }
-        match &target {
-            Target::Local if !cfg!(target_os = "linux") => {
-                return Err("Native Localtest needs Linux. On Windows, select WSL.".into());
-            }
-            Target::Wsl(_) if !cfg!(windows) => {
-                return Err("The WSL target is available on Windows only.".into());
-            }
-            Target::Wsl(distro) if !crate::wsl::valid_name(distro) => {
-                return Err(
-                    "Enter a WSL distribution name, or leave it empty for the default.".into(),
-                );
-            }
-            Target::Coder(host) | Target::RemoteLinux(host)
-                if Destination::parse(host).is_none() =>
-            {
-                return Err(DESTINATION_HELP.into());
-            }
-            _ => {}
-        }
-
         let (sender, receiver) = mpsc::sync_channel(1);
         let ctx = ctx.clone();
         thread::Builder::new()
             .spawn(move || {
-                let outcome = run(target, &args);
-                let _ = sender.send(outcome);
+                let _ = sender.send(work());
                 ctx.request_repaint();
             })
             .map_err(|error| format!("Cannot start the Localtest background task: {error}"))?;
@@ -101,6 +102,26 @@ impl Runner {
     pub fn busy(&self) -> bool {
         self.pending.is_some()
     }
+}
+
+fn validate_target(target: &Target) -> Result<(), String> {
+    match target {
+        Target::Local if !cfg!(target_os = "linux") => {
+            return Err("Native Localtest needs Linux. On Windows, select WSL.".into());
+        }
+        Target::Wsl(_) if !cfg!(windows) => {
+            return Err("The WSL target is available on Windows only.".into());
+        }
+        Target::Wsl(distro) if !crate::wsl::valid_name(distro) => {
+            return Err("Enter a WSL distribution name, or leave it empty for the default.".into());
+        }
+        Target::Coder(host) | Target::RemoteLinux(host) if Destination::parse(host).is_none() => {
+            return Err(DESTINATION_HELP.into());
+        }
+        _ => {}
+    }
+
+    Ok(())
 }
 
 pub fn project_name(value: &str) -> bool {
@@ -148,6 +169,10 @@ fn run(target: Target, args: &[String]) -> Outcome {
             "Make the native OpenSSH client available on PATH, or choose another backend.",
         ),
     };
+    collect(spawned, label, missing_hint)
+}
+
+fn collect(spawned: io::Result<(Child, PipeReader)>, label: &str, missing_hint: &str) -> Outcome {
     let (mut child, mut pipe) = match spawned {
         Ok(process) => process,
         Err(error) => {
@@ -207,13 +232,18 @@ fn spawn_wsl(distro: &str, args: &[String]) -> io::Result<(Child, PipeReader)> {
     spawn(wsl_command(distro, args))
 }
 
-fn wsl_command(distro: &str, args: &[String]) -> Command {
+fn wsl_base(distro: &str) -> Command {
     let mut command = Command::new("wsl.exe");
     if !distro.is_empty() {
         command.args(["--distribution", distro]);
     }
+    command.env("WSL_UTF8", "1");
     command
-        .env("WSL_UTF8", "1")
+}
+
+fn wsl_command(distro: &str, args: &[String]) -> Command {
+    let mut command = wsl_base(distro);
+    command
         .args(["--exec", "/bin/sh", "-c", LAUNCHER, "localtest"])
         .args(args);
     command
@@ -224,7 +254,7 @@ enum SshCli {
     Localtest,
 }
 
-fn spawn_ssh(host: &str, cli: SshCli, args: &[String]) -> io::Result<(Child, PipeReader)> {
+fn ssh_base(host: &str) -> io::Result<Command> {
     let mut command = Command::new(if cfg!(windows) { "ssh.exe" } else { "ssh" });
     command
         .arg("-T")
@@ -240,6 +270,11 @@ fn spawn_ssh(host: &str, cli: SshCli, args: &[String]) -> io::Result<(Child, Pip
     let destination = Destination::parse(host)
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, DESTINATION_HELP))?;
     destination.append_to(&mut command);
+    Ok(command)
+}
+
+fn spawn_ssh(host: &str, cli: SshCli, args: &[String]) -> io::Result<(Child, PipeReader)> {
+    let mut command = ssh_base(host)?;
     command.arg(remote_command(cli, args));
     spawn(command)
 }
@@ -270,11 +305,97 @@ fn quote_arg(command: &mut String, arg: &str) {
     command.push('\'');
 }
 
-fn spawn(mut command: Command) -> io::Result<(Child, PipeReader)> {
+fn setup_pair(runtime: Target, coder: &str) -> Outcome {
+    let mut companion = install(
+        runtime,
+        "companion",
+        serde_json::json!({
+            "companion/install.py": include_str!("../../companion/install.py"),
+            "companion/localtest.py": include_str!("../../companion/localtest.py"),
+            "companion/bridge_worker.py": include_str!("../../companion/bridge_worker.py"),
+            "companion/remote.py": include_str!("../../companion/remote.py"),
+            "companion/README.md": include_str!("../../companion/README.md"),
+            "companion/AGENT_GUIDE.md": include_str!("../../companion/AGENT_GUIDE.md"),
+        }),
+    );
+    if !companion.success {
+        append_message(
+            &mut companion.output,
+            "Coder broker setup was not started. Fix the Linux runtime and retry.",
+        );
+        return companion;
+    }
+    let broker = install(
+        Target::Coder(coder.to_owned()),
+        "broker",
+        serde_json::json!({
+            "scripts/install-broker.sh": include_str!("../../scripts/install-broker.sh"),
+            "companion/remote.py": include_str!("../../companion/remote.py"),
+        }),
+    );
+    append_message(&mut companion.output, &broker.output);
+    companion.success = broker.success;
+    if broker.success {
+        append_message(
+            &mut companion.output,
+            "Ready to register a project. Enable its bridge separately to allow Coder jobs.",
+        );
+    }
+    companion
+}
+
+fn install(target: Target, kind: &str, files: serde_json::Value) -> Outcome {
+    let script = include_str!("setup.py");
+    let command = match target {
+        Target::Local => {
+            let mut command = Command::new("python3");
+            command.args(["-c", script, kind]);
+            Ok(command)
+        }
+        Target::Wsl(distro) => {
+            let mut command = wsl_base(&distro);
+            command.args(["--exec", "python3", "-c", script, kind]);
+            Ok(command)
+        }
+        Target::Coder(host) | Target::RemoteLinux(host) => ssh_base(&host).map(|mut command| {
+            let mut remote = String::from("python3 -c ");
+            quote_arg(&mut remote, script);
+            remote.push(' ');
+            quote_arg(&mut remote, kind);
+            command.arg(remote);
+            command
+        }),
+    };
+    let spawned =
+        command.and_then(|command| spawn_with_input(command, Some(files.to_string().into_bytes())));
+    let label = if kind == "companion" {
+        "Linux companion setup"
+    } else {
+        "Coder broker setup"
+    };
+    collect(
+        spawned,
+        label,
+        "Check that Python 3 and the selected transport are available.",
+    )
+}
+
+fn spawn(command: Command) -> io::Result<(Child, PipeReader)> {
+    spawn_with_input(command, None)
+}
+
+fn spawn_with_input(
+    mut command: Command,
+    input: Option<Vec<u8>>,
+) -> io::Result<(Child, PipeReader)> {
     // One pipe drains both streams while retaining the broker's early job ID.
     let (reader, writer) = io::pipe()?;
     command
-        .stdin(Stdio::null())
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(writer.try_clone()?)
         .stderr(writer);
     #[cfg(windows)]
@@ -282,7 +403,13 @@ fn spawn(mut command: Command) -> io::Result<(Child, PipeReader)> {
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
-    let child = command.spawn()?;
+    let mut child = command.spawn()?;
+    if let Some(payload) = input {
+        let mut stdin = child.stdin.take().expect("piped installer input");
+        thread::spawn(move || {
+            let _ = stdin.write_all(&payload);
+        });
+    }
     // Dropping Command closes our write handles before the caller waits for EOF.
     Ok((child, reader))
 }

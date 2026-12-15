@@ -35,6 +35,12 @@ Choose a runtime directly on **Projects**, or change it in **Settings**:
 | WSL distribution | A Linux distribution with Localtest installed and systemd enabled. Select an installed distribution by name, or use **Windows default**. |
 | Remote Linux | An existing Linux host with Localtest installed and reachable by OpenSSH. Its destination is separate from the Coder workspace destination. |
 
+Enter your workspace SSH address on **Connect**, then choose a runtime in **Projects** or **Settings** and select **Set up Projects & Jobs**. This installs the bundled companion and the Coder broker for your user, verifies both, and applies the runtime. It keeps existing installations and never starts a project or enables its bridge. Python 3.10+ and working SSH authentication are required; the project runtime also needs a working systemd user session, Git, and access to download Mutagen. Set up your Linux runtime’s own Coder SSH access before starting a mirror.
+
+If Windows has no WSL distribution, **Start Ubuntu setup in Windows** opens the Windows installer command. Finish any approval, restart, and first login in Windows, then refresh distributions. To avoid WSL, choose **Remote Linux via SSH**; your app runs on the Linux host, not Windows.
+
+After setup, register your project and enable its bridge only if you want to run its registered actions from Coder. The installed broker is found automatically when you leave **Broker path in Coder** blank. An older Linux companion may still require an explicit broker path.
+
 Use **Run doctor** to check the selected runtime. Project paths, local mirrors, and commands refer to that selected Linux machine, not the Windows filesystem. Set up shell-only runtime managers through the project’s setup/start commands, or register that profile from a configured Linux terminal so it captures the intended PATH.
 
 - **Projects** registers profiles with source and mirror paths, runtime commands, restart-on-change, URL, port, and sync ignores. Open a registered profile to start or stop it, inspect recent logs and sync state, find its configuration file, and manage its command bridge and named actions. A stopped service is not an error by itself; check logs to diagnose app readiness.

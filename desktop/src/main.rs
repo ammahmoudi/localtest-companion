@@ -171,10 +171,10 @@ impl Desktop {
                     );
                     ui.add_space(16.);
                     match self.page {
-                        Page::Projects => self.console.projects(ui),
+                        Page::Projects => self.console.projects(ui, self.browser.host()),
                         Page::Connect => self.browser.render(ui),
                         Page::Jobs => self.console.jobs(ui, self.browser.host()),
-                        Page::Settings => self.console.diagnostics(ui),
+                        Page::Settings => self.console.diagnostics(ui, self.browser.host()),
                     }
                 });
             });

@@ -344,9 +344,7 @@ def bridge_control(p, action, broker=None):
         return
     require("ssh", "systemctl")
     broker = broker or p.get("bridge", {}).get("broker")
-    if not broker:
-        raise ValueError("Pass --broker with the absolute path of companion/remote.py inside Coder")
-    if not broker.startswith("/") or any(c in broker for c in "\r\n"):
+    if broker and (not broker.startswith("/") or any(c in broker for c in "\r\n")):
         raise ValueError("Broker path must be an absolute path inside Coder")
     p["bridge"] = {"enabled": True, "broker": broker}
     save_profile(p)
@@ -448,7 +446,7 @@ def main():
     bridge = sub.add_parser("bridge", help="Enable/disable the outbound command bridge")
     bridge.add_argument("bridge_action", choices=["enable", "disable", "status"])
     bridge.add_argument("name")
-    bridge.add_argument("--broker", help="Absolute Coder path of companion/remote.py; required the first time")
+    bridge.add_argument("--broker", help="Override the broker with the absolute Coder path of companion/remote.py")
     action = sub.add_parser("action", help="Register a custom named command on Ubuntu")
     action.add_argument("name")
     action.add_argument("action_name")

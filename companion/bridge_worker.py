@@ -134,7 +134,14 @@ def run(p, app):
                 argv += ["-l", user]
             if port:
                 argv += ["-p", port]
-            argv += ["--", host, shlex.join(["python3", bridge["broker"], "serve", p["name"]])]
+            if broker := bridge.get("broker"):
+                remote_command = ["python3", broker, "serve", p["name"]]
+            else:
+                remote_command = ["/bin/sh", "-c",
+                                  'if command -v localtest-remote >/dev/null; then exec localtest-remote "$@"; fi; '
+                                  'exec "$HOME/.local/bin/localtest-remote" "$@"',
+                                  "localtest-remote", "serve", p["name"]]
+            argv += ["--", host, shlex.join(remote_command)]
             connection = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                           env=app.project_env(p))
             peer = Peer(connection.stdout, connection.stdin)

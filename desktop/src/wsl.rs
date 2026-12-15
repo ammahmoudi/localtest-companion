@@ -46,6 +46,23 @@ impl Installed {
     }
 }
 
+#[cfg(windows)]
+pub fn open_ubuntu_installer() -> io::Result<()> {
+    use std::os::windows::process::CommandExt;
+    let mut child = Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-Command",
+            "Start-Process -Verb RunAs -FilePath powershell.exe -ArgumentList '-NoProfile -NoExit -Command wsl.exe --install --distribution Ubuntu'",
+        ])
+        .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+        .spawn()?;
+    thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
+}
+
 pub fn valid_name(name: &str) -> bool {
     !name.starts_with('-') && !name.chars().any(char::is_control)
 }

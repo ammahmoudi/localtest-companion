@@ -128,11 +128,37 @@ class Bridge(unittest.TestCase):
         self.assertIn("_bridge demo", unit)
         self.assertNotIn("Requires=localtest-demo", unit)
 
-    def test_first_bridge_enable_requires_explicit_coder_broker_path(self):
-        with patch.object(app, "require"), patch.object(app, "run") as run:
-            with self.assertRaisesRegex(ValueError, "Pass --broker"):
-                app.bridge_control(self.p, "enable")
-            run.assert_not_called()
+    def test_first_bridge_enable_uses_installed_broker_without_a_custom_path(self):
+        config = self.root / "config"
+        (config / "projects").mkdir(parents=True)
+        with patch.object(app, "CONFIG", config), \
+                patch.object(Path, "home", return_value=self.root), \
+                patch.object(app, "require"), patch.object(app, "run"):
+            app.bridge_control(self.p, "enable")
+            self.assertEqual(app.load("demo")["bridge"], {"enabled": True, "broker": None})
+
+    def test_desktop_setup_installs_a_working_broker_and_preserves_it_on_retry(self):
+        repo = Path(__file__).resolve().parents[1]
+        setup = (repo / "desktop/src/setup.py").read_text()
+        payload = json.dumps({path: (repo / path).read_text() for path in
+                              ("scripts/install-broker.sh", "companion/remote.py")})
+        home = self.root / "coder-home"
+        home.mkdir()
+        env = dict(os.environ, HOME=str(home), PATH="/usr/bin:/bin",
+                   LOCALTEST_REMOTE_STATE=str(self.root / "installed-broker-state"))
+        def install():
+            return subprocess.run([sys.executable, "-c", setup, "broker"], env=env, input=payload,
+                                  text=True, capture_output=True, check=True, timeout=5)
+
+        self.assertIn("Installed and verified localtest-remote", install().stdout)
+        launcher = home / ".local/bin/localtest-remote"
+        # Run the installed CLI, not just its help output.
+        status = subprocess.run([launcher, "status", "demo"], env=env, capture_output=True, text=True, timeout=5)
+        self.assertEqual(status.returncode, 1)
+        self.assertFalse(json.loads(status.stdout)["online"])
+        installed_at = launcher.stat().st_mtime_ns
+        self.assertIn("Verified existing localtest-remote", install().stdout)
+        self.assertEqual(launcher.stat().st_mtime_ns, installed_at)
 
     def test_update_preserves_data_and_installs_runnable_bridge_modules(self):
         prefix = self.root / "installed"
@@ -154,16 +180,19 @@ class Bridge(unittest.TestCase):
         bindir.mkdir()
         ssh = bindir / "ssh"
         ssh.write_text(
-            '#!/bin/sh\ncase " $* " in *" -l deploy -p 2222 -- coder.example "*) ;; *) exit 99;; esac\nexec '
-            + shlex.join([sys.executable, str(Path(remote.__file__)), "serve", "demo"]) + "\n"
+            '#!/bin/sh\ncase " $* " in *" -l deploy -p 2222 -- coder.example "*) ;; *) exit 99;; esac\n'
+            'for command do :; done\nexec /bin/sh -c "$command"\n'
         )
         ssh.chmod(0o755)
+        launcher = bindir / "localtest-remote"
+        launcher.write_text("#!/bin/sh\nexec " + shlex.join([sys.executable, str(Path(remote.__file__))]) + ' "$@"\n')
+        launcher.chmod(0o755)
         mutagen = bindir / "mutagen"
         mutagen.write_text("#!/bin/sh\nexit 0\n")
         mutagen.chmod(0o755)
         self.p["path"] = str(bindir) + ":" + os.environ["PATH"]
         self.p["host"] = "deploy@coder.example:2222"
-        self.p["bridge"] = {"enabled": True, "broker": "/cloud/remote.py"}
+        self.p["bridge"] = {"enabled": True, "broker": None}
         self.p["actions"]["echo"]["command"] = 'printf "%s:%s\\n" "$TEST_TOKEN" "$1"'
         config = self.root / "config"
         (config / "projects").mkdir(parents=True)

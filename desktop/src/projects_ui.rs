@@ -54,10 +54,13 @@ impl Console {
         std::mem::take(&mut self.open_settings)
     }
 
-    pub fn projects(&mut self, ui: &mut egui::Ui) {
+    pub fn projects(&mut self, ui: &mut egui::Ui, coder: &str) {
         if self.runtime.mode == RuntimeMode::Browser {
             ui.label("Choose where to run Localtest. Projects in that runtime will appear here.");
-            self.diagnostics(ui);
+            self.runtime_screen(ui, coder, Page::Projects);
+            if let Some(report) = &self.projects.report {
+                report.show(ui, "projects-setup");
+            }
             return;
         }
         self.poll(ui.ctx());
@@ -75,7 +78,7 @@ impl Console {
             style::surface(ui, |ui| {
                 ui.heading("Localtest not found");
                 ui.horizontal_wrapped(|ui| self.runtime.show_label(ui, "Runtime:"));
-                ui.label("Choose a runtime where Localtest is already installed, or retry once Localtest is available in this runtime. Browser sharing still works.");
+                ui.label("Use Set up Projects & Jobs in Settings to install Localtest in this runtime, or choose another runtime.");
                 ui.horizontal_wrapped(|ui| {
                     self.open_settings |= primary(ui, true, "Configure runtime");
                     retry = ui
@@ -125,23 +128,44 @@ impl Console {
         }
     }
 
-    pub fn diagnostics(&mut self, ui: &mut egui::Ui) {
+    pub fn diagnostics(&mut self, ui: &mut egui::Ui, coder: &str) {
+        self.runtime_screen(ui, coder, Page::Diagnostics);
+    }
+
+    fn runtime_screen(&mut self, ui: &mut egui::Ui, coder: &str, page: Page) {
         self.poll(ui.ctx());
-        self.running(ui, Page::Diagnostics);
-        let (applied, doctor) = self
-            .diagnostics
-            .show(ui, !self.runner.busy(), &self.runtime);
+        self.running(ui, page);
+        let (applied, doctor, setup) =
+            self.diagnostics
+                .show(ui, !self.runner.busy(), &self.runtime, coder);
+        if let Some(runtime) = setup
+            && let Some(target) = runtime.target()
+        {
+            let active = Active {
+                page,
+                title: "Set up Projects & Jobs".into(),
+                destination: coder.to_owned(),
+                finish: Finish::Setup(runtime),
+            };
+            self.reveal = Some(page);
+            match self.runner.setup(ui.ctx(), target, coder.to_owned()) {
+                Ok(()) => self.active = Some(active),
+                Err(output) => self.complete(
+                    active,
+                    Outcome {
+                        success: false,
+                        output,
+                    },
+                ),
+            }
+            ui.ctx().request_repaint();
+        }
         if let Some(runtime) = applied {
             self.runtime = runtime;
             self.projects = Projects::default();
         }
         if let Some(target) = doctor {
-            self.start(
-                ui.ctx(),
-                Page::Diagnostics,
-                target,
-                Request::new("Doctor", ["doctor"]),
-            );
+            self.start(ui.ctx(), page, target, Request::new("Doctor", ["doctor"]));
         }
     }
 
@@ -227,6 +251,10 @@ impl Console {
                 self.projects.refresh = true;
             }
             Finish::Lifecycle => self.projects.refresh = true,
+            Finish::Setup(runtime) if report.outcome.success => {
+                self.runtime = runtime;
+                self.projects = Projects::default();
+            }
             Finish::Queue if report.outcome.success => {
                 if let Some(id) = queued_job_id(&report.outcome.output) {
                     self.jobs.latest = Some(JobReceipt {
@@ -284,6 +312,7 @@ enum Finish {
     Report,
     List,
     Register(String),
+    Setup(Runtime),
     Lifecycle,
     Queue,
     Run { subject: String },
@@ -939,7 +968,7 @@ impl ProjectActions {
                         absolute_error(s)
                     }
                 });
-            ui.weak("Enter the absolute path to companion/remote.py inside Coder the first time. Leave blank to reuse the saved path.");
+            ui.weak("Leave blank to use the installed Coder broker or a previously saved path. Only enter a path to override it.");
             if primary(ui, ready, "Enable / reload bridge") {
                 self.enable_attempted = true;
                 ui.ctx().request_repaint();
@@ -1469,6 +1498,8 @@ struct Diagnostics {
     mode: RuntimeMode,
     distro: String,
     installed_wsl: wsl::Installed,
+    #[cfg(windows)]
+    wsl_install_message: Option<String>,
     remote: Field,
     saved_hosts: Picker,
     submitted: bool,
@@ -1491,6 +1522,8 @@ impl Diagnostics {
             },
             distro,
             installed_wsl: wsl::Installed::default(),
+            #[cfg(windows)]
+            wsl_install_message: None,
             remote,
             saved_hosts: Picker::default(),
             submitted: false,
@@ -1503,8 +1536,9 @@ impl Diagnostics {
         ui: &mut egui::Ui,
         ready: bool,
         current: &Runtime,
-    ) -> (Option<Runtime>, Option<Target>) {
-        let result = self.controls(ui, ready, current);
+        coder: &str,
+    ) -> (Option<Runtime>, Option<Target>, Option<Runtime>) {
+        let result = self.controls(ui, ready, current, coder);
         if let Some(report) = &self.report {
             report.show(ui, "doctor-output");
         }
@@ -1516,13 +1550,17 @@ impl Diagnostics {
         ui: &mut egui::Ui,
         ready: bool,
         current: &Runtime,
-    ) -> (Option<Runtime>, Option<Target>) {
+        coder: &str,
+    ) -> (Option<Runtime>, Option<Target>, Option<Runtime>) {
         let mut applied = false;
         let mut valid = false;
         style::section(ui, |ui| {
             ui.heading("Localtest runtime");
             ui.horizontal_wrapped(|ui| current.show_label(ui, "Currently using:"));
-            ui.weak("Choose where Localtest is already installed. No runtime is required for browser sharing.");
+            ui.weak("Choose the Linux runtime where your projects will run. Browser sharing does not need one.");
+            if cfg!(windows) {
+                ui.weak("To use Windows without WSL, choose Remote Linux via SSH. Your projects run on that Linux machine.");
+            }
             self.select_runtime(ui);
             valid = self.runtime_fields(ui);
             let changed = self.mode != current.mode || self.endpoint() != current.endpoint;
@@ -1535,7 +1573,28 @@ impl Diagnostics {
 
         let mode = self.mode;
         let mut doctor = false;
+        let mut setup = false;
         if mode != RuntimeMode::Browser {
+            style::section(ui, |ui| {
+                ui.heading("Install project tools");
+                ui.horizontal_wrapped(|ui| {
+                    mode.show_label(ui, "Linux companion:", self.endpoint())
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.weak("Coder broker:");
+                    if Destination::parse(coder).is_some() {
+                        ui.monospace(coder);
+                    } else {
+                        ui.label("Enter a valid Coder SSH address on Connect first.");
+                    }
+                });
+                ui.weak("Installs missing tools for your user on these two targets and verifies them. Does not start a project, enable a bridge, or share your browser.");
+                setup = primary(
+                    ui,
+                    ready && valid && Destination::parse(coder).is_some(),
+                    "Set up Projects & Jobs",
+                );
+            });
             style::section(ui, |ui| {
                 ui.heading("Check dependencies");
                 ui.weak("Doctor checks installed dependencies, not Coder connectivity or app readiness. You can test a runtime before applying it.");
@@ -1562,6 +1621,10 @@ impl Diagnostics {
             } else {
                 None
             },
+            setup.then(|| Runtime {
+                mode,
+                endpoint: self.endpoint().to_owned(),
+            }),
         )
     }
 
@@ -1672,6 +1735,27 @@ impl Diagnostics {
                     );
                 }
                 ui.weak("Choose a distribution with Localtest installed and systemd enabled.");
+            }
+        }
+        #[cfg(windows)]
+        {
+            let missing = match &self.installed_wsl {
+                wsl::Installed::Ready(names) => names.is_empty(),
+                wsl::Installed::Failed(_) => true,
+                _ => false,
+            };
+            if missing
+                && ui
+                    .add(style::secondary("Start Ubuntu setup in Windows"))
+                    .clicked()
+            {
+                self.wsl_install_message = Some(match wsl::open_ubuntu_installer() {
+                    Ok(()) => "Approve the Windows administrator prompt. Finish any restart or first login, then refresh distributions.".into(),
+                    Err(error) => format!("Could not open Windows setup: {error}"),
+                });
+            }
+            if missing && let Some(message) = &self.wsl_install_message {
+                ui.label(message);
             }
         }
         if ui
