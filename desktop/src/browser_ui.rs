@@ -35,6 +35,7 @@ struct ShareRoute {
 struct ShareSession {
     route: ShareRoute,
     tunnel: share::Tunnel,
+    copied_prompt: bool,
 }
 
 enum ShareError {
@@ -184,6 +185,9 @@ impl BrowserShare {
                     self.error = None;
                 } else if ready && ui.add(style::quiet("Copy workspace endpoint")).clicked() {
                     ui.ctx().copy_text(workspace_endpoint(port));
+                    if let Some(session) = &mut self.session {
+                        session.copied_prompt = false;
+                    }
                 }
             });
         });
@@ -192,14 +196,26 @@ impl BrowserShare {
     pub fn render(&mut self, ui: &mut egui::Ui) {
         ui.scope(|ui| {
             ui.set_max_width(ui.available_width().min(560.));
-            if let Some(session) = &self.session {
+            let host = self.host.trim();
+            if let Some(session) = &mut self.session {
                 ui.horizontal_wrapped(|ui| {
                     ui.label("Coder workspace");
-                    ui.monospace(self.host());
+                    ui.monospace(host);
                 });
                 if session.tunnel.ready {
-                    ui.weak("Use this endpoint in omp on Coder. Your browser stays on this device.");
-                    ui.monospace(workspace_endpoint(session.route.workspace_port));
+                    style::section(ui, |ui| {
+                        ui.heading("Continue in omp on Coder");
+                        ui.label("Paste the prompt into an omp session running in this Coder workspace. It checks the relay by listing tabs without changing them.");
+                        let endpoint = workspace_endpoint(session.route.workspace_port);
+                        ui.monospace(&endpoint);
+                        if ui.add(style::primary("Copy omp prompt")).clicked() {
+                            ui.ctx().copy_text(omp_prompt(&endpoint));
+                            session.copied_prompt = true;
+                        }
+                        if session.copied_prompt {
+                            ui.weak("Copied. Paste into omp on Coder.");
+                        }
+                    });
                 } else {
                     ui.weak("Checking that Coder can reach your browser over a loopback-only connection.");
                 }
@@ -363,7 +379,13 @@ impl BrowserShare {
     fn start_share(&mut self, route: ShareRoute) {
         self.error = None;
         match share::Tunnel::start(self.host(), route.relay, route.workspace_port) {
-            Ok(tunnel) => self.session = Some(ShareSession { route, tunnel }),
+            Ok(tunnel) => {
+                self.session = Some(ShareSession {
+                    route,
+                    tunnel,
+                    copied_prompt: false,
+                })
+            }
             Err(error) => self.error = Some(ShareError::Connection(error)),
         }
     }
@@ -373,9 +395,25 @@ fn workspace_endpoint(port: u16) -> String {
     format!("http://127.0.0.1:{port}")
 }
 
+fn omp_prompt(endpoint: &str) -> String {
+    format!(
+        "Use the browser tool with {endpoint} as the explicit app endpoint for my shared Edge or Chrome. \
+         List the existing tabs to verify the omp relay connection. Do not open, navigate, or close any tabs."
+    )
+}
+
 #[cfg(test)]
 mod tests {
-    use super::workspace_port;
+    use super::{omp_prompt, workspace_endpoint, workspace_port};
+
+    #[test]
+    fn copied_prompt_uses_the_workspace_loopback_and_current_share_port() {
+        for port in [19242, 61337] {
+            let prompt = omp_prompt(&workspace_endpoint(port));
+            assert!(prompt.contains(&format!("http://127.0.0.1:{port} ")));
+            assert_eq!(prompt.matches("http://").count(), 1);
+        }
+    }
 
     #[test]
     fn workspace_port_validates_editable_input() {
