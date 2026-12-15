@@ -171,34 +171,45 @@ impl Desktop {
                     self.browser.status_bar(ui);
                     ui.add_space(4.);
                 }
-                egui::ScrollArea::vertical()
-                    .id_salt(self.page.label())
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        ui.set_max_width(1100.);
-                        ui.label(
-                            RichText::new(self.page.label())
-                                .size(if compact { 25. } else { 30. })
-                                .strong(),
-                        );
-                        ui.label(
-                            RichText::new(self.page.description())
-                                .size(15.)
-                                .color(p.muted),
-                        );
-                        ui.add_space(12.);
-                        match self.page {
-                            Page::Projects => self.console.projects(ui),
-                            Page::Browser => self.browser.render(ui),
-                            Page::Jobs => self.console.jobs(ui, self.browser.host()),
-                            Page::Settings => self.console.diagnostics(ui),
-                        }
-                    });
+                page_scroll(ui, self.page.label(), |ui| {
+                    ui.label(
+                        RichText::new(self.page.label())
+                            .size(if compact { 25. } else { 30. })
+                            .strong(),
+                    );
+                    ui.label(
+                        RichText::new(self.page.description())
+                            .size(15.)
+                            .color(p.muted),
+                    );
+                    ui.add_space(12.);
+                    match self.page {
+                        Page::Projects => self.console.projects(ui),
+                        Page::Browser => self.browser.render(ui),
+                        Page::Jobs => self.console.jobs(ui, self.browser.host()),
+                        Page::Settings => self.console.diagnostics(ui),
+                    }
+                });
             });
         if self.console.take_open_settings() {
             self.page = Page::Settings;
         }
     }
+}
+
+fn page_scroll(
+    ui: &mut egui::Ui,
+    page: &'static str,
+    render: impl FnOnce(&mut egui::Ui),
+) -> egui::scroll_area::ScrollAreaOutput<()> {
+    egui::ScrollArea::vertical()
+        .id_salt(page)
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            // set_max_width assigns a width; it does not cap the existing viewport.
+            ui.set_max_width(ui.available_width().min(1100.));
+            render(ui);
+        })
 }
 
 impl eframe::App for Desktop {
@@ -246,6 +257,48 @@ fn main() -> eframe::Result {
 
 #[cfg(test)]
 mod tests {
+    use super::{egui, page_scroll, style, use_sidebar};
+
+    #[test]
+    fn cards_fit_inside_the_scroll_viewport_with_a_sidebar_and_scrollbar() {
+        for width in [360., 680., 1128., 1600.] {
+            let ctx = egui::Context::default();
+            let text = "/very-long-workspace-path".repeat(12);
+            for _ in 0..2 {
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width, 420.),
+                    )),
+                    ..Default::default()
+                };
+                let mut frame = ctx.run_ui(input, |ui| {
+                    if use_sidebar(width) {
+                        egui::Panel::left("sidebar").exact_size(202.).show(ui, |_| {});
+                    }
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        let output = page_scroll(ui, "test-page", |ui| {
+                            for _ in 0..8 {
+                                style::surface(ui, |ui| {
+                                    ui.heading("Workspace connection");
+                                    ui.label(&text);
+                                });
+                            }
+                        });
+                        let available = output.inner_rect.width().min(1100.);
+                        assert!(
+                            (output.content_size.x - available).abs() <= 1.,
+                            "a card extends past the page at {width}px: content {}, available {available}",
+                            output.content_size.x,
+                        );
+                        assert!(output.content_size.y > output.inner_rect.height());
+                    });
+                });
+                frame.textures_delta.clear();
+            }
+        }
+    }
+
     #[test]
     fn narrow_windows_use_visible_top_navigation() {
         for width in [360., 600., 800., 979.] {
