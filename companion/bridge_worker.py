@@ -128,8 +128,13 @@ def run(p, app):
             if not bridge.get("enabled"):
                 return
             argv = ["ssh", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=60",
-                    "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3",
-                    p["host"], shlex.join(["python3", bridge["broker"], "serve", p["name"]])]
+                    "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3"]
+            user, host, port = app.ssh_destination(p["host"])
+            if user:
+                argv += ["-l", user]
+            if port:
+                argv += ["-p", port]
+            argv += ["--", host, shlex.join(["python3", bridge["broker"], "serve", p["name"]])]
             connection = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                           env=app.project_env(p))
             peer = Peer(connection.stdout, connection.stdin)

@@ -50,6 +50,22 @@ class Profiles(unittest.TestCase):
         self.assertEqual(ea["LITERAL"], "$(touch /tmp/should-not-run)")
         self.assertNotEqual(ea["COMPOSE_PROJECT_NAME"], eb["COMPOSE_PROJECT_NAME"])
 
+    def test_custom_ssh_port_reaches_the_mutagen_source_endpoint(self):
+        p = self.add("first", host="ssh://deploy@coder.example:2222")
+        with patch.object(app, "require"), patch.object(app, "run") as run:
+            # Stop after recording the sync creation; no system services or downloads.
+            def stop_after_create(argv, **kwargs):
+                if argv[:3] == ["mutagen", "sync", "create"]:
+                    self.assertIn("deploy@coder.example:2222:/cloud/first", argv)
+                    raise RuntimeError("sync endpoint observed")
+                return subprocess.CompletedProcess(argv, 0, stdout="")
+            run.side_effect = stop_after_create
+            with self.assertRaisesRegex(RuntimeError, "sync endpoint observed"):
+                app.ensure_sync(p)
+        for host in ("-oProxyCommand", "ssh://deploy:password@coder.example", "coder.example:65536", "[::1]:22"):
+            with self.subTest(host=host), self.assertRaisesRegex(ValueError, "Invalid SSH destination"):
+                self.add("second", host=host)
+
     def test_refuses_nonempty_or_overlapping_mirrors(self):
         a = self.add("first")
         with self.assertRaisesRegex(ValueError, "overlaps"):

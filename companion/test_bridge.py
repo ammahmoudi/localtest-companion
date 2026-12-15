@@ -153,13 +153,16 @@ class Bridge(unittest.TestCase):
         bindir = self.root / "bin"
         bindir.mkdir()
         ssh = bindir / "ssh"
-        ssh.write_text("#!/bin/sh\nexec " + shlex.join([sys.executable, str(Path(remote.__file__)), "serve", "demo"]) + "\n")
+        ssh.write_text(
+            '#!/bin/sh\ncase " $* " in *" -l deploy -p 2222 -- coder.example "*) ;; *) exit 99;; esac\nexec '
+            + shlex.join([sys.executable, str(Path(remote.__file__)), "serve", "demo"]) + "\n"
+        )
         ssh.chmod(0o755)
         mutagen = bindir / "mutagen"
         mutagen.write_text("#!/bin/sh\nexit 0\n")
         mutagen.chmod(0o755)
         self.p["path"] = str(bindir) + ":" + os.environ["PATH"]
-        self.p["host"] = "dev.coder"
+        self.p["host"] = "deploy@coder.example:2222"
         self.p["bridge"] = {"enabled": True, "broker": "/cloud/remote.py"}
         self.p["actions"]["echo"]["command"] = 'printf "%s:%s\\n" "$TEST_TOKEN" "$1"'
         config = self.root / "config"

@@ -33,21 +33,27 @@ Choose a runtime in **Settings**:
 | Browser only | No Localtest installation or WSL; project and job controls are inactive. |
 | Native Linux | Localtest installed on this Linux desktop via the [repository setup guide](../README.md#2-prepare-ubuntu). |
 | Ubuntu in WSL | An Ubuntu distribution with Localtest installed. Choose the distribution explicitly when it is not the Windows default. |
-| Remote Linux | An existing Linux host with Localtest installed and reachable by OpenSSH. Enter its alias; it is separate from the Coder workspace alias. |
+| Remote Linux | An existing Linux host with Localtest installed and reachable by OpenSSH. Its destination is separate from the Coder workspace destination. |
 
 Use **Run doctor** to check the selected runtime. Project paths, local mirrors, and commands refer to that selected Linux machine, not the Windows filesystem. Set up shell-only runtime managers through the project’s setup/start commands, or register that profile from a configured Linux terminal so it captures the intended PATH.
 
 - **Projects** registers profiles with source and mirror paths, runtime commands, restart-on-change, URL, port, and sync ignores. Open a registered profile to start or stop it, inspect recent logs and sync state, find its configuration file, and manage its command bridge and named actions. A stopped service is not an error by itself; check logs to diagnose app readiness.
-- **Coder jobs** uses your local OpenSSH alias to run the existing Coder broker CLI. Install it separately using the [Coder setup guide](../README.md#1-prepare-coder). You can inspect bridge status, run or queue a registered action with literal arguments, and fetch or cancel a queued request by its job ID. A lost connection does not automatically replay a command.
+- **Coder jobs** uses your desktop’s OpenSSH client to run the existing Coder broker CLI. Install the broker separately using the [Coder setup guide](../README.md#1-prepare-coder). You can inspect bridge status, run or queue a registered action with literal arguments, and fetch or cancel a queued request by its job ID. A lost connection does not automatically replay a command.
 - **Diagnostics** runs the existing `localtest doctor` check on the machine that hosts your app runtimes.
 
 The desktop app does not set up Coder credentials, install runtimes, or change existing source-sync policy. Browse the [project configuration guide](../docs/PROJECTS.md) for running custom stacks and updating an installed companion.
+
+## SSH destinations
+
+Type an alias (`dev.coder`), hostname, IP address, `user@host:2222`, or `ssh://user@[2001:db8::1]:2222`. **Saved SSH hosts** searches named aliases in the desktop’s `~/.ssh/config` and its `Include` files. Selecting one only fills the field. No connections or SSH config commands run while browsing suggestions.
+
+Project mirroring uses SSH config inside the selected Linux runtime, so the desktop’s saved-host picker appears for native Linux only. For WSL or Remote Linux, enter a destination that works inside that runtime. Mutagen’s project endpoints require an SSH alias for IPv6; set `HostName` to the IPv6 address in that runtime’s SSH config. Update the Linux companion before using explicit SSH ports in new project profiles.
 
 ## Share a browser
 
 1. On the machine running Desktop, open Edge or Chrome with a working omp relay. Then select **Refresh** in Desktop. If several relays are available and you cannot identify your profile by port, close the other browser profiles before sharing.
 2. In a terminal on that same machine, check that `ssh YOUR_WORKSPACE_ALIAS true` succeeds without a password prompt. For Coder, generate the OpenSSH alias with `coder config-ssh` if needed. The workspace must allow SSH remote forwarding and have Linux and Python 3, as the existing companion broker requires.
-3. Open **Browser sharing**, enter the alias, and select **Review share**. Check the destination before confirming **Share browser profile**. If port `19242` is taken by `share-edge` or another process, stop the old tunnel or change the **Workspace loopback port**.
+3. Open **Browser sharing**, enter or pick the SSH destination, and select **Review share**. Check the destination before confirming **Share browser profile**. If port `19242` is taken by `share-edge` or another process, stop the old tunnel or change the **Workspace loopback port**. This is separate from the SSH connection port.
 4. Wait for **Sharing**. The app has verified the workspace loopback bind and the relay response. Select **Copy workspace endpoint** and use that URL as the omp relay endpoint in Coder, or ask omp to check it. Do not configure it in laptop omp; the laptop already discovers its local relay.
 5. Select **Stop sharing** or quit Desktop to close the tunnel. A stopped relay may acquire a new port when restarted; refresh before reconnecting.
 

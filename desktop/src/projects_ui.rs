@@ -1,5 +1,6 @@
 use crate::{
-    localtest::{Outcome, Runner, Target, path_absolute, path_relative, project_name, ssh_alias},
+    localtest::{Outcome, Runner, Target, path_absolute, path_relative, project_name},
+    ssh::{self, DESTINATION_HELP, Destination, MIRROR_HELP, Picker},
     style,
 };
 use eframe::egui::{self, RichText};
@@ -108,8 +109,7 @@ impl Console {
         if matches!(self.projects.list, ProjectList::Failed(_)) {
             ui.label("Check that Localtest is available in this runtime. Use Settings to run doctor or change runtimes.");
         }
-        let remote = self.runtime.mode == RuntimeMode::Remote;
-        match self.projects.show(ui, ready, remote) {
+        match self.projects.show(ui, ready, self.runtime.mode) {
             Some(ProjectCommand::Refresh) => self.load_projects(ui.ctx()),
             Some(ProjectCommand::Run(request)) => {
                 if let Some(target) = self.runtime.target() {
@@ -520,7 +520,12 @@ impl Projects {
         };
     }
 
-    fn show(&mut self, ui: &mut egui::Ui, ready: bool, remote: bool) -> Option<ProjectCommand> {
+    fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        ready: bool,
+        mode: RuntimeMode,
+    ) -> Option<ProjectCommand> {
         let mut command = None;
         let mut view_output = false;
         ui.horizontal_wrapped(|ui| {
@@ -558,7 +563,9 @@ impl Projects {
                     ProjectList::Ready(rows) => {
                         select_project(ui, rows, &mut self.select, &mut self.actions);
                         if let Some(row) = rows.iter().find(|row| row.name == self.select) {
-                            style::section(ui, |ui| project_summary(ui, row, remote));
+                            style::section(ui, |ui| {
+                                project_summary(ui, row, mode == RuntimeMode::Remote)
+                            });
                             if let Some(request) = self.actions.show(ui, &row.name, ready) {
                                 command = Some(ProjectCommand::Run(request));
                             }
@@ -567,7 +574,10 @@ impl Projects {
                 }
             }
             ProjectsTab::New => {
-                command = self.register.show(ui, ready).map(ProjectCommand::Run);
+                command = self
+                    .register
+                    .show(ui, ready, mode == RuntimeMode::Native)
+                    .map(ProjectCommand::Run);
             }
         }
 
@@ -647,6 +657,7 @@ struct Register {
     workspace: Field,
     remote: Field,
     host: Field,
+    saved_hosts: Picker,
     mirror: Field,
     url: Field,
     port: Field,
@@ -659,7 +670,7 @@ struct Register {
 }
 
 impl Register {
-    fn show(&mut self, ui: &mut egui::Ui, ready: bool) -> Option<Request> {
+    fn show(&mut self, ui: &mut egui::Ui, ready: bool, native: bool) -> Option<Request> {
         let heading = ui.heading("Register a source mirror");
         ui.weak(
             "Coder is authoritative for the one-way mirror. Registration does not start the app.",
@@ -673,7 +684,7 @@ impl Register {
             ],
         );
         ui.push_id(self.tab as u8, |ui| match self.tab {
-            RegisterTab::Basics => style::section(ui, |ui| self.basics(ui)),
+            RegisterTab::Basics => style::section(ui, |ui| self.basics(ui, native)),
             RegisterTab::Runtime if ui.available_width() >= 640.0 => {
                 ui.columns(2, |columns| {
                     style::section(&mut columns[0], |ui| self.mirror_settings(ui));
@@ -705,7 +716,7 @@ impl Register {
         Some(self.request())
     }
 
-    fn basics(&mut self, ui: &mut egui::Ui) {
+    fn basics(&mut self, ui: &mut egui::Ui, native: bool) {
         ui.heading("Project and Coder checkout");
         let submitted = self.submitted;
         self.name
@@ -719,8 +730,13 @@ impl Register {
             absolute_error,
         );
         ui.weak("Use the absolute Linux path of the source checkout inside Coder.");
-        self.host
-            .line(ui, "SSH alias override", submitted, optional_alias_error);
+        self.host.ssh_line(
+            ui,
+            "SSH destination override",
+            submitted,
+            native.then_some(&mut self.saved_hosts),
+            mirror_destination_error,
+        );
         ui.weak("When blank, uses WORKSPACE.coder in the selected runtime’s SSH configuration.");
     }
 
@@ -755,7 +771,7 @@ impl Register {
         if name_error(self.name.get()).is_some()
             || workspace_error(self.workspace.get()).is_some()
             || absolute_error(self.remote.get()).is_some()
-            || optional_alias_error(self.host.get()).is_some()
+            || mirror_destination_error(self.host.get()).is_some()
         {
             return Some(RegisterTab::Basics);
         }
@@ -1081,6 +1097,7 @@ struct JobReceipt {
 struct Jobs {
     tab: JobsTab,
     host: Field,
+    saved_hosts: Picker,
     project: Field,
     action: Field,
     args: Field,
@@ -1097,6 +1114,7 @@ impl Default for Jobs {
         Self {
             tab: JobsTab::default(),
             host: Field::default(),
+            saved_hosts: Picker::default(),
             project: Field::default(),
             action: Field::default(),
             args: Field::default(),
@@ -1175,17 +1193,21 @@ impl Jobs {
             JobsTab::Queue => "Queue an action for later",
             JobsTab::History => "Look up a job",
         });
-        let host = self
-            .host
-            .line(ui, "Coder SSH alias", self.tried.is_some(), |s| {
+        let host = self.host.ssh_line(
+            ui,
+            "Coder SSH destination",
+            self.tried.is_some(),
+            Some(&mut self.saved_hosts),
+            |s| {
                 invalid(
-                    ssh_alias(effective_host(s, default_host)),
-                    "Enter a valid SSH alias from your desktop’s SSH configuration.",
+                    Destination::parse(effective_host(s, default_host)).is_some(),
+                    DESTINATION_HELP,
                 )
-            });
+            },
+        );
         if !default_host.trim().is_empty() {
             ui.weak(format!(
-                "When blank, uses the browser-sharing alias: {}",
+                "When blank, uses the browser-sharing destination: {}",
                 default_host.trim()
             ));
         }
@@ -1387,10 +1409,7 @@ impl RuntimeMode {
                 !endpoint.trim_start().starts_with('-') && !endpoint.chars().any(char::is_control),
                 "Enter the distribution name as listed by WSL.",
             ),
-            Self::Remote => invalid(
-                ssh_alias(endpoint.trim()),
-                "Enter an existing SSH alias without spaces or a leading dash.",
-            ),
+            Self::Remote => invalid(Destination::parse(endpoint).is_some(), DESTINATION_HELP),
             Self::Browser | Self::Native => None,
         }
     }
@@ -1469,6 +1488,7 @@ struct Diagnostics {
     mode: RuntimeMode,
     distro: Field,
     remote: Field,
+    saved_hosts: Picker,
     submitted: bool,
     report: Option<Report>,
 }
@@ -1485,6 +1505,7 @@ impl Diagnostics {
             mode: runtime.mode,
             distro,
             remote,
+            saved_hosts: Picker::default(),
             submitted: false,
             report: None,
         }
@@ -1594,13 +1615,14 @@ impl Diagnostics {
                 valid
             }
             RuntimeMode::Remote => {
-                let valid = self.remote.line(
+                let valid = self.remote.ssh_line(
                     ui,
-                    "Linux host SSH alias",
+                    "Linux host SSH destination",
                     self.submitted,
+                    Some(&mut self.saved_hosts),
                     |s| mode.validate(s),
                 );
-                ui.weak("Use an existing SSH alias with a verified host key and working authentication. Localtest runs on that Linux host.");
+                ui.weak("Use a verified host key and working SSH authentication. Localtest runs on that Linux host.");
                 valid
             }
         })
@@ -1641,6 +1663,23 @@ impl Field {
         validate: impl Fn(&str) -> Option<&'static str>,
     ) -> bool {
         self.edit(ui, label, false, submitted, validate)
+    }
+
+    fn ssh_line(
+        &mut self,
+        ui: &mut egui::Ui,
+        label: &str,
+        submitted: bool,
+        picker: Option<&mut Picker>,
+        validate: impl Fn(&str) -> Option<&'static str>,
+    ) -> bool {
+        let valid = self.line(ui, label, submitted, &validate);
+        if let Some(picker) = picker {
+            picker.show(ui, &mut self.value);
+            validate(&self.value).is_none()
+        } else {
+            valid
+        }
     }
 
     fn area(&mut self, ui: &mut egui::Ui, label: &str, submitted: bool) -> bool {
@@ -1729,16 +1768,20 @@ fn name_error(value: &str) -> Option<&'static str> {
 
 fn workspace_error(value: &str) -> Option<&'static str> {
     invalid(
-        ssh_alias(value.trim()),
+        ssh::bare_host(value.trim()),
         "Enter the Coder workspace name without spaces or a leading dash.",
     )
 }
 
-fn optional_alias_error(value: &str) -> Option<&'static str> {
-    invalid(
-        value.trim().is_empty() || ssh_alias(value.trim()),
-        "Enter an SSH alias without spaces or a leading dash.",
-    )
+fn mirror_destination_error(value: &str) -> Option<&'static str> {
+    if value.trim().is_empty() {
+        return None;
+    }
+    match Destination::parse(value) {
+        Some(destination) if destination.mirror_compatible() => None,
+        Some(_) => Some(MIRROR_HELP),
+        None => Some(DESTINATION_HELP),
+    }
 }
 
 fn absolute_error(value: &str) -> Option<&'static str> {

@@ -9,6 +9,8 @@ use std::{
 
 use eframe::egui;
 
+use crate::ssh::{DESTINATION_HELP, Destination};
+
 const OUTPUT_LIMIT: usize = 256 * 1024;
 const OUTPUT_HEAD: usize = 4 * 1024;
 const OMITTED: &str = "\n[Middle of command output omitted]\n";
@@ -62,11 +64,10 @@ impl Runner {
                     "Enter a WSL distribution name, or leave it empty for the default.".into(),
                 );
             }
-            Target::Coder(host) if !ssh_alias(host) => {
-                return Err("Enter the SSH host alias from coder config-ssh.".into());
-            }
-            Target::RemoteLinux(host) if !ssh_alias(host) => {
-                return Err("Enter an SSH host alias for the Linux system, not a URL.".into());
+            Target::Coder(host) | Target::RemoteLinux(host)
+                if Destination::parse(host).is_none() =>
+            {
+                return Err(DESTINATION_HELP.into());
             }
             _ => {}
         }
@@ -118,14 +119,6 @@ pub fn path_relative(value: &str) -> bool {
         && !value.starts_with('/')
         && no_controls(value)
         && value.split('/').all(|component| component != "..")
-}
-
-pub fn ssh_alias(value: &str) -> bool {
-    !value.is_empty()
-        && !value.starts_with('-')
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b'@'))
 }
 
 fn no_controls(value: &str) -> bool {
@@ -239,9 +232,11 @@ fn spawn_ssh(host: &str, cli: SshCli, args: &[String]) -> io::Result<(Child, Pip
         .args(["-o", "ForwardAgent=no"])
         .args(["-o", "ForwardX11=no"])
         .args(["-o", "ControlMaster=no"])
-        .args(["-o", "ControlPath=none"])
-        .args(["--", host])
-        .arg(remote_command(cli, args));
+        .args(["-o", "ControlPath=none"]);
+    let destination = Destination::parse(host)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, DESTINATION_HELP))?;
+    destination.append_to(&mut command);
+    command.arg(remote_command(cli, args));
     spawn(command)
 }
 
@@ -430,25 +425,13 @@ mod tests {
     }
 
     #[test]
-    fn names_and_aliases_follow_cli_limits() {
+    fn project_names_follow_cli_limits() {
         assert!(project_name("a"));
         assert!(project_name("demo-2"));
         assert!(project_name(&"a".repeat(40)));
         assert!(!project_name(&"a".repeat(41)));
         for bad in ["", "-app", "3app", "App", "a_b", "a/b", "á", "app\n"] {
             assert!(!project_name(bad), "accepted {bad:?}");
-        }
-        assert!(ssh_alias("dev_user@workspace-2.coder"));
-        for bad in [
-            "",
-            "-Fconfig",
-            "coder local",
-            "dev;ls",
-            "a/b",
-            "host:22",
-            "a\n",
-        ] {
-            assert!(!ssh_alias(bad), "accepted {bad:?}");
         }
     }
 

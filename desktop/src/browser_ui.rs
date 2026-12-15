@@ -1,4 +1,4 @@
-use crate::{icons, share, style};
+use crate::{icons, share, ssh, style};
 use eframe::egui::{
     self, RichText, TextBuffer,
     text::{CCursor, CharIndex},
@@ -16,6 +16,7 @@ const PORT_KEY: &str = "workspace-listen-port";
 
 pub struct BrowserShare {
     host: String,
+    saved_hosts: ssh::Picker,
     port: PortInput,
     scan: Option<Receiver<Result<Vec<u16>, String>>>,
     relays: Vec<u16>,
@@ -83,6 +84,7 @@ impl BrowserShare {
         let saved = |key| cc.storage.and_then(|s| s.get_string(key));
         let mut view = Self {
             host: saved(HOST_KEY).unwrap_or_default(),
+            saved_hosts: ssh::Picker::default(),
             port: PortInput(
                 saved(PORT_KEY)
                     .filter(|s| workspace_port(s).is_some())
@@ -299,7 +301,7 @@ impl BrowserShare {
                 ui.add_space(4.);
                 ui.label(RichText::new(error).color(p.danger));
                 ui.label(
-                    RichText::new("Check the SSH alias and port. Stop any previous tunnel using the same port.")
+                    RichText::new("Check the SSH destination and port. Stop any previous tunnel using the same workspace port.")
                         .color(p.muted),
                 );
             }
@@ -318,8 +320,8 @@ impl BrowserShare {
     }
 
     fn host_field(&mut self, ui: &mut egui::Ui, p: style::Palette) {
-        let invalid = |host: &str| !host.is_empty() && !share::valid_host(host);
-        let label = ui.label("OpenSSH host alias");
+        let invalid = |host: &str| !host.is_empty() && ssh::Destination::parse(host).is_none();
+        let label = ui.label("SSH destination");
         let was_invalid = invalid(self.host());
         let field = style::field(ui, &mut self.host, ui.available_width())
             .id_salt(HOST_KEY)
@@ -328,15 +330,9 @@ impl BrowserShare {
             .invalid(was_invalid);
         ui.add(field).labelled_by(label.id);
         if invalid(self.host()) {
-            ui.label(
-                RichText::new("Enter a host alias without spaces or command-line options.")
-                    .color(p.danger),
-            );
-        } else {
-            ui.label(
-                RichText::new("Use the alias you connect to from this device.").color(p.muted),
-            );
+            ui.label(RichText::new(ssh::DESTINATION_HELP).color(p.danger));
         }
+        self.saved_hosts.show(ui, &mut self.host);
     }
 
     fn port_field(&mut self, ui: &mut egui::Ui, p: style::Palette) {
@@ -353,7 +349,7 @@ impl BrowserShare {
     }
 
     fn review_route(&self) -> Option<ShareRoute> {
-        if self.scan.is_some() || !share::valid_host(self.host()) {
+        if self.scan.is_some() || ssh::Destination::parse(self.host()).is_none() {
             return None;
         }
         Some(ShareRoute {

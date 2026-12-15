@@ -5,6 +5,7 @@ mod icons;
 mod localtest;
 mod projects_ui;
 mod share;
+mod ssh;
 mod style;
 
 use eframe::egui::{self, RichText};

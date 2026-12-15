@@ -99,14 +99,6 @@ fn probe_agent() -> ureq::Agent {
         .into()
 }
 
-pub fn valid_host(host: &str) -> bool {
-    !host.is_empty()
-        && !host.starts_with('-')
-        && host.bytes().all(|b| {
-            b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b'@' | b':' | b'[' | b']')
-        })
-}
-
 pub struct Tunnel {
     child: Child,
     starting_at: Instant,
@@ -118,10 +110,9 @@ pub struct Tunnel {
 
 impl Tunnel {
     pub fn start(host: &str, relay: u16, workspace_port: u16) -> Result<Self, String> {
-        if !valid_host(host) {
-            return Err("Enter a valid OpenSSH host alias.".into());
-        }
-        let mut ssh = Command::new("ssh");
+        let destination =
+            crate::ssh::Destination::parse(host).ok_or(crate::ssh::DESTINATION_HELP)?;
+        let mut ssh = Command::new(if cfg!(windows) { "ssh.exe" } else { "ssh" });
         ssh.args([
             "-T",
             "-o",
@@ -144,12 +135,12 @@ impl Tunnel {
             "ServerAliveCountMax=2",
             "-R",
         ])
-        .arg(format!("127.0.0.1:{workspace_port}:127.0.0.1:{relay}"))
-        .args(["--", host])
-        .arg(format!("{CHECK_REMOTE} {workspace_port}"))
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .arg(format!("127.0.0.1:{workspace_port}:127.0.0.1:{relay}"));
+        destination.append_to(&mut ssh);
+        ssh.arg(format!("{CHECK_REMOTE} {workspace_port}"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -223,20 +214,10 @@ mod tests {
     use std::{io::Write, net::TcpListener};
 
     #[test]
-    fn parses_only_discovery_records_and_safe_ssh_aliases() {
+    fn parses_only_discovery_records() {
         assert_eq!(record_port("1495-19242"), Some(19242));
         for bad in ["relay.json", "0-4567", "123-0", "8-65536", "8-4-extra"] {
             assert_eq!(record_port(bad), None);
-        }
-        assert!(valid_host("user@workspace.coder"));
-        for bad in [
-            "",
-            "-oProxyCommand=foo",
-            "host\nother",
-            "host;other",
-            "host other",
-        ] {
-            assert!(!valid_host(bad));
         }
     }
 

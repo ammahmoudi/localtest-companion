@@ -103,6 +103,17 @@ def shell(command, p):
     return run(["bash", "-c", command], cwd=p["local_path"], env=project_env(p))
 
 
+def ssh_destination(value):
+    """Project destinations must also fit Mutagen's [user@]host[:port]:path format."""
+    match = re.fullmatch(
+        r"(?:(?P<user>(?!-)[A-Za-z0-9_.+-]+)@)?(?P<host>(?!-)[A-Za-z0-9_.-]+)(?::(?P<port>[0-9]{1,5}))?",
+        value.strip().removeprefix("ssh://"),
+    )
+    if not match or match["port"] and not 1 <= int(match["port"]) <= 65535:
+        raise ValueError("Invalid SSH destination. Use [user@]host[:port]; for IPv6, use an SSH alias.")
+    return match["user"], match["host"], match["port"]
+
+
 def add(args):
     name = name_ok(args.name)
     target = profile_path(name)
@@ -111,8 +122,8 @@ def add(args):
     if not args.remote.startswith("/") or any(c in args.remote for c in "\n\r"):
         raise ValueError("--remote must be an absolute workspace folder path.")
     host = args.host or args.workspace + ".coder"
-    if not re.fullmatch(r"[A-Za-z0-9_.@-]+", host) or host.startswith("-"):
-        raise ValueError("Invalid SSH host. Use --host with the alias from coder config-ssh.")
+    user, host, ssh_port = ssh_destination(host)
+    host = (user + "@" if user else "") + host + (":" + ssh_port if ssh_port else "")
     local = Path(args.local or f"~/localtest/{name}").expanduser().resolve()
     if local.exists() and any(local.iterdir()):
         raise ValueError("Choose a new or empty --local folder; Coder will be its source of truth.")
@@ -419,7 +430,7 @@ def main():
     a = sub.add_parser("add", help="Register any project (does not start it)")
     a.add_argument("name")
     a.add_argument("--workspace", default="dev")
-    a.add_argument("--host", help="SSH alias; defaults to WORKSPACE.coder")
+    a.add_argument("--host", help="SSH destination [user@]host[:port]; defaults to WORKSPACE.coder")
     a.add_argument("--remote", required=True)
     a.add_argument("--local", help="New/empty local mirror; defaults to ~/localtest/NAME")
     a.add_argument("--setup", default="", help="Install/setup command, run locally")
