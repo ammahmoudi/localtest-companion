@@ -123,14 +123,6 @@ impl Console {
     pub fn jobs(&mut self, ui: &mut egui::Ui, default_host: &str) {
         self.poll(ui.ctx());
         self.running(ui, Page::Jobs);
-        if self.runtime.mode == RuntimeMode::Browser {
-            self.runtime_prompt(
-                ui,
-                "Coder Jobs are off in Browser only mode",
-                "Choose a runtime in Settings to enable job commands.",
-            );
-            return;
-        }
         if let Some((host, request)) = self.jobs.show(ui, default_host, !self.runner.busy()) {
             self.start(ui.ctx(), Page::Jobs, Target::Coder(host), request);
         }
@@ -1205,11 +1197,11 @@ impl Jobs {
                 )
             },
         );
-        if !default_host.trim().is_empty() {
-            ui.weak(format!(
-                "When blank, uses the browser-sharing destination: {}",
-                default_host.trim()
-            ));
+        if !default_host.trim().is_empty() && self.host.get().trim().is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                ui.weak("Default from Connect:");
+                ui.monospace(default_host.trim());
+            });
         }
 
         let (selected, valid) = ui
@@ -1388,7 +1380,7 @@ impl RuntimeMode {
 
     fn label(self) -> &'static str {
         match self {
-            Self::Browser => "Browser only",
+            Self::Browser => "No project runtime",
             Self::Native => "Native Linux",
             Self::Wsl => "WSL distribution",
             Self::Remote => "Remote Linux via SSH",
@@ -1597,7 +1589,7 @@ impl Diagnostics {
         let mode = self.mode;
         ui.push_id(mode.key(), |ui| match mode {
             RuntimeMode::Browser => {
-                ui.weak("Projects and Coder Jobs do not run commands in Browser only mode.");
+                ui.weak("Projects need a Localtest runtime. Connect and Coder jobs work without one.");
                 true
             }
             RuntimeMode::Native => {

@@ -23,7 +23,7 @@ pub struct BrowserShare {
     selection: Option<u16>,
     session: Option<ShareSession>,
     error: Option<ShareError>,
-    review: Option<ShareRoute>,
+    show_options: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -95,14 +95,16 @@ impl BrowserShare {
             selection: None,
             session: None,
             error: None,
-            review: None,
+            show_options: false,
         };
         view.refresh(&cc.egui_ctx);
         view
     }
 
     pub fn save(&self, storage: &mut dyn eframe::Storage) {
-        storage.set_string(HOST_KEY, self.host().to_owned());
+        if self.host().is_empty() || ssh::Destination::parse(self.host()).is_some() {
+            storage.set_string(HOST_KEY, self.host().to_owned());
+        }
         if workspace_port(self.port.as_str()).is_some() {
             storage.set_string(PORT_KEY, self.port.as_str().trim().to_owned());
         }
@@ -172,16 +174,16 @@ impl BrowserShare {
         style::surface(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 if ready {
-                    style::status(ui, "Sharing", p.accent);
+                    style::status(ui, "Browser sharing is on", p.accent);
                 } else {
                     ui.spinner();
-                    style::status(ui, "Connecting", p.warning);
+                    style::status(ui, "Connecting over SSH", p.warning);
                 }
                 if ui.add(style::destructive("Stop sharing")).clicked() {
                     self.session = None;
                     self.error = None;
                 } else if ready && ui.add(style::quiet("Copy workspace endpoint")).clicked() {
-                    ui.ctx().copy_text(format!("http://127.0.0.1:{port}"));
+                    ui.ctx().copy_text(workspace_endpoint(port));
                 }
             });
         });
@@ -191,137 +193,134 @@ impl BrowserShare {
         ui.scope(|ui| {
             ui.set_max_width(ui.available_width().min(560.));
             if let Some(session) = &self.session {
-                style::section(ui, |ui| {
-                    ui.label(RichText::new("Share route").size(17.).strong());
-                    self.route_summary(ui, session.route);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Coder workspace");
+                    ui.monospace(self.host());
                 });
-            } else {
-                ui.add_enabled_ui(self.review.is_none(), |ui| {
-                    self.source(ui);
-                    self.destination(ui);
-                });
+                if session.tunnel.ready {
+                    ui.weak("Use this endpoint in omp on Coder. Your browser stays on this device.");
+                    ui.monospace(workspace_endpoint(session.route.workspace_port));
+                } else {
+                    ui.weak("Checking that Coder can reach your browser over a loopback-only connection.");
+                }
+                return;
             }
+
+            ui.label("Use your local Edge or Chrome from Coder and send jobs to the same workspace.");
+            ui.add_space(8.);
+            let p = style::Palette::from_ui(ui);
+            self.host_field(ui, p);
+            style::section(ui, |ui| self.sharing_controls(ui, p));
         });
-        if let Some(route) = self.review {
-            self.confirm(ui.ctx(), route);
+    }
+
+    fn sharing_controls(&mut self, ui: &mut egui::Ui, p: style::Palette) {
+        ui.horizontal(|ui| {
+            ui.add(icons::browser(p.muted));
+            ui.label(RichText::new("Share this browser").size(17.).strong());
+        });
+        self.relay_status(ui, p);
+        if let Some(ShareError::Connection(error)) = &self.error {
+            ui.label(RichText::new(format!("Could not share: {error}")).color(p.danger));
+            ui.weak("Check the SSH address and authentication. If the workspace port is in use, change it in Connection options.");
+        }
+        let label = if self.show_options {
+            "Hide connection options"
+        } else {
+            "Connection options"
+        };
+        if ui.add(style::quiet(label)).clicked() {
+            self.show_options = !self.show_options;
+        }
+        if self.show_options {
+            self.port_field(ui, p);
+            ui.weak("This is where omp connects inside Coder, not the SSH port.");
+        } else if workspace_port(self.port.as_str()).is_none() {
+            ui.label(
+                RichText::new("Fix the workspace port in Connection options.").color(p.danger),
+            );
+        }
+        ui.add_space(8.);
+        ui.label(
+            RichText::new("Only share with a workspace you trust. Its processes can control your entire signed-in browser profile, not just one tab. Stop sharing to revoke access.")
+                .color(p.warning),
+        );
+        let route = self.share_route();
+        if ui
+            .add_enabled(route.is_some(), style::primary("Share browser with Coder"))
+            .clicked()
+            && let Some(route) = route
+        {
+            self.start_share(route);
         }
     }
 
-    fn source(&mut self, ui: &mut egui::Ui) {
-        let p = style::Palette::from_ui(ui);
-        style::section(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.add(icons::browser(p.muted));
-                ui.label(
-                    RichText::new("Browser relay on this device")
-                        .size(17.)
-                        .strong(),
-                );
-            });
-            let scanning = self.scan.is_some();
-            ui.horizontal_wrapped(|ui| {
-                match (scanning, self.relays.as_slice()) {
-                    (true, _) => {
-                        ui.spinner();
-                        ui.label("Looking for relays…");
+    fn relay_status(&mut self, ui: &mut egui::Ui, p: style::Palette) {
+        let scanning = self.scan.is_some();
+        ui.horizontal_wrapped(|ui| {
+            match (scanning, self.relays.as_slice()) {
+                (true, _) => {
+                    ui.spinner();
+                    ui.label("Looking for relays…");
+                }
+                (false, []) => {
+                    if matches!(self.error, Some(ShareError::Discovery(_))) {
+                        ui.label(RichText::new("Relay discovery failed").color(p.danger));
+                    } else {
+                        ui.label(RichText::new("No local browser detected").color(p.warning));
                     }
-                    (false, []) => {
-                        if matches!(self.error, Some(ShareError::Discovery(_))) {
-                            ui.label(RichText::new("Relay discovery failed").color(p.danger));
-                        } else {
-                            ui.label(RichText::new("No omp relay detected").color(p.warning));
-                        }
-                    }
-                    (false, [port]) => {
+                }
+                (false, [_]) => {
+                    style::status(ui, "Local browser ready", p.accent);
+                }
+                (false, relays) => {
+                    if self.selection.is_some() {
                         ui.label(RichText::new("Ready").color(p.accent));
-                        ui.monospace(format!("Local port {port}"));
                     }
-                    (false, relays) => {
-                        if self.selection.is_some() {
-                            ui.label(RichText::new("Ready").color(p.accent));
-                        }
-                        egui::ComboBox::from_id_salt("browser-relay")
-                            .selected_text(self.selection.map_or_else(
-                                || "Choose a relay".into(),
-                                |port| format!("Local port {port}"),
-                            ))
-                            .show_ui(ui, |ui| {
-                                for &port in relays {
-                                    ui.selectable_value(
-                                        &mut self.selection,
-                                        Some(port),
-                                        format!("Local port {port}"),
-                                    );
-                                }
-                            });
-                    }
+                    egui::ComboBox::from_id_salt("browser-relay")
+                        .selected_text(self.selection.map_or_else(
+                            || "Choose a relay".into(),
+                            |port| format!("Local port {port}"),
+                        ))
+                        .show_ui(ui, |ui| {
+                            for &port in relays {
+                                ui.selectable_value(
+                                    &mut self.selection,
+                                    Some(port),
+                                    format!("Local port {port}"),
+                                );
+                            }
+                        });
                 }
-                if ui.add_enabled(!scanning, style::quiet("Refresh")).clicked() {
-                    self.refresh(ui.ctx());
-                }
-            });
-            if !scanning {
-                if let Some(ShareError::Discovery(error)) = &self.error {
-                    ui.label(RichText::new(error).color(p.danger));
-                } else if self.relays.is_empty() {
-                    ui.label(
-                        RichText::new(
-                            "Open Edge or Chrome with the omp relay extension enabled, then refresh.",
-                        )
-                        .color(p.muted),
-                    );
-                } else if self.relays.len() > 1 {
-                    ui.label(
-                        RichText::new(
-                            "If you can’t identify your profile by port, close the others and refresh.",
-                        )
-                        .color(p.muted),
-                    );
-                }
+            }
+            if ui.add_enabled(!scanning, style::quiet("Refresh")).clicked() {
+                self.refresh(ui.ctx());
             }
         });
-    }
-
-    fn destination(&mut self, ui: &mut egui::Ui) {
-        let p = style::Palette::from_ui(ui);
-        style::section(ui, |ui| {
-            ui.label(RichText::new("Coder workspace").size(17.).strong());
-            ui.add_space(4.);
-            if ui.available_width() >= 440. {
-                ui.columns(2, |columns| {
-                    self.host_field(&mut columns[0], p);
-                    self.port_field(&mut columns[1], p);
-                });
-            } else {
-                self.host_field(ui, p);
-                ui.add_space(8.);
-                self.port_field(ui, p);
-            }
-            if let Some(ShareError::Connection(error)) = &self.error {
-                ui.add_space(4.);
+        if !scanning {
+            if let Some(ShareError::Discovery(error)) = &self.error {
                 ui.label(RichText::new(error).color(p.danger));
+            } else if self.relays.is_empty() {
                 ui.label(
-                    RichText::new("Check the SSH destination and port. Stop any previous tunnel using the same workspace port.")
-                        .color(p.muted),
+                    RichText::new(
+                        "Open Edge or Chrome with the omp relay extension enabled, then refresh.",
+                    )
+                    .color(p.muted),
+                );
+            } else if self.relays.len() > 1 {
+                ui.label(
+                    RichText::new(
+                        "If you can’t identify your profile by port, close the others and refresh.",
+                    )
+                    .color(p.muted),
                 );
             }
-            ui.add_space(8.);
-            ui.label(
-                RichText::new("Shares the entire signed-in browser profile, not just one tab")
-                    .color(p.warning),
-            );
-            let route = self.review_route();
-            let enabled = route.is_some();
-            let button = style::primary("Review share").has_popup(true);
-            if ui.add_enabled(enabled, button).clicked() {
-                self.review = route;
-            }
-        });
+        }
     }
 
     fn host_field(&mut self, ui: &mut egui::Ui, p: style::Palette) {
         let invalid = |host: &str| !host.is_empty() && ssh::Destination::parse(host).is_none();
-        let label = ui.label("SSH destination");
+        let label = ui.label("Coder SSH address");
         let was_invalid = invalid(self.host());
         let field = style::field(ui, &mut self.host, ui.available_width())
             .id_salt(HOST_KEY)
@@ -333,6 +332,9 @@ impl BrowserShare {
             ui.label(RichText::new(ssh::DESTINATION_HELP).color(p.danger));
         }
         self.saved_hosts.show(ui, &mut self.host);
+        ui.weak(
+            "Use the address that works with ssh on this device. Coder Jobs uses this address too.",
+        );
     }
 
     fn port_field(&mut self, ui: &mut egui::Ui, p: style::Palette) {
@@ -348,7 +350,7 @@ impl BrowserShare {
         }
     }
 
-    fn review_route(&self) -> Option<ShareRoute> {
+    fn share_route(&self) -> Option<ShareRoute> {
         if self.scan.is_some() || ssh::Destination::parse(self.host()).is_none() {
             return None;
         }
@@ -358,52 +360,17 @@ impl BrowserShare {
         })
     }
 
-    fn route_summary(&self, ui: &mut egui::Ui, route: ShareRoute) {
-        let p = style::Palette::from_ui(ui);
-        ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("This device").color(p.muted));
-            ui.monospace(format!("Relay on port {}", route.relay));
-        });
-        ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("Coder workspace").color(p.muted));
-            ui.monospace(self.host());
-            ui.monospace(format!("http://127.0.0.1:{}", route.workspace_port));
-        });
+    fn start_share(&mut self, route: ShareRoute) {
+        self.error = None;
+        match share::Tunnel::start(self.host(), route.relay, route.workspace_port) {
+            Ok(tunnel) => self.session = Some(ShareSession { route, tunnel }),
+            Err(error) => self.error = Some(ShareError::Connection(error)),
+        }
     }
+}
 
-    fn confirm(&mut self, ctx: &egui::Context, route: ShareRoute) {
-        let width = (ctx.content_rect().width() - 48.).clamp(0., 400.);
-        let result = egui::Modal::new(egui::Id::unique("browser-share-confirmation")).show(ctx, |ui| {
-            ui.set_width(width);
-            ui.label(RichText::new("Share this browser profile?").size(21.).strong());
-            self.route_summary(ui, route);
-            ui.add_space(8.);
-            ui.label(
-                "Processes in this workspace can control your entire signed-in browser profile. \
-                 Pages still open on this device and use its network. Stop sharing to revoke access.",
-            );
-            ui.add_space(8.);
-            ui.horizontal_wrapped(|ui| {
-                let cancel = ui.add(style::secondary("Cancel")).clicked();
-                let confirm = ui
-                    .add(style::primary("Share browser profile"))
-                    .clicked();
-                (cancel, confirm)
-            })
-            .inner
-        });
-        let (cancel, confirm) = result.inner;
-        if cancel || confirm || result.should_close() {
-            self.review = None;
-        }
-        if confirm {
-            self.error = None;
-            match share::Tunnel::start(self.host(), route.relay, route.workspace_port) {
-                Ok(tunnel) => self.session = Some(ShareSession { route, tunnel }),
-                Err(error) => self.error = Some(ShareError::Connection(error)),
-            }
-        }
-    }
+fn workspace_endpoint(port: u16) -> String {
+    format!("http://127.0.0.1:{port}")
 }
 
 #[cfg(test)]

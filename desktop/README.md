@@ -30,7 +30,7 @@ Choose a runtime in **Settings**:
 
 | Runtime | What needs to exist |
 | --- | --- |
-| Browser only | No Localtest installation or WSL; project and job controls are inactive. |
+| No project runtime | No Localtest installation or WSL. Connect and Coder jobs remain available; project controls are inactive. |
 | Native Linux | Localtest installed on this Linux desktop via the [repository setup guide](../README.md#2-prepare-ubuntu). |
 | Ubuntu in WSL | An Ubuntu distribution with Localtest installed. Choose the distribution explicitly when it is not the Windows default. |
 | Remote Linux | An existing Linux host with Localtest installed and reachable by OpenSSH. Its destination is separate from the Coder workspace destination. |
@@ -51,13 +51,13 @@ Project mirroring uses SSH config inside the selected Linux runtime, so the desk
 
 ## Share a browser
 
-1. On the machine running Desktop, open Edge or Chrome with a working omp relay. Then select **Refresh** in Desktop. If several relays are available and you cannot identify your profile by port, close the other browser profiles before sharing.
-2. In a terminal on that same machine, check that `ssh YOUR_WORKSPACE_ALIAS true` succeeds without a password prompt. For Coder, generate the OpenSSH alias with `coder config-ssh` if needed. The workspace must allow SSH remote forwarding and have Linux and Python 3, as the existing companion broker requires.
-3. Open **Browser sharing**, enter or pick the SSH destination, and select **Review share**. Check the destination before confirming **Share browser profile**. If port `19242` is taken by `share-edge` or another process, stop the old tunnel or change the **Workspace loopback port**. This is separate from the SSH connection port.
-4. Wait for **Sharing**. The app has verified the workspace loopback bind and the relay response. Select **Copy workspace endpoint** and use that URL as the omp relay endpoint in Coder, or ask omp to check it. Do not configure it in laptop omp; the laptop already discovers its local relay.
-5. Select **Stop sharing** or quit Desktop to close the tunnel. A stopped relay may acquire a new port when restarted; refresh before reconnecting.
+1. On **Connect**, enter your Coder SSH address or choose **Saved SSH hosts**. Coder jobs uses this address by default, even when browser sharing is off.
+2. Open Edge or Chrome on the machine running Desktop with a working omp relay. Desktop detects the relay when it starts; select **Refresh** if you opened the browser later. If several relays are available and you cannot identify your profile by port, close the other browser profiles before sharing.
+3. Read the access notice and select **Share browser with Coder**. The workspace needs Linux, Python 3, and permission to use SSH remote forwarding. SSH authentication must work without a password prompt. If `19242` is in use, open **Connection options** and change the workspace loopback port. This does not change the SSH connection port.
+4. When **Browser sharing is on**, select **Copy workspace endpoint** and use the URL as the omp relay endpoint on Coder. Do not configure it in laptop omp; the laptop already discovers its local relay.
+5. Select **Stop sharing** from any page or quit Desktop to close the tunnel. The app remembers the address but does not share automatically on launch.
 
-This shares the **entire browser profile reachable through the relay**, not an individual tab. Anyone with access to the workspace port can use the relay. Only use a trusted workspace; do not make that port public or use it on a shared workspace. The app remembers the host alias, but it does not reconnect on launch or store SSH credentials. Browsentic remains a separate integration.
+This shares the **entire browser profile reachable through the relay**, not an individual tab. Anyone with access to the workspace port can use the relay. Only use a trusted workspace; do not make that port public or use it on a shared workspace. The app does not store SSH credentials. Browsentic remains a separate integration.
 
 Desktop icons are from [Microsoft Fluent System Icons](https://github.com/microsoft/fluentui-system-icons/tree/acc9fdaa5aa29883ff9acf9b5c944c18d2eb7331). The vendored SVG paths are unchanged and normalized to white for theme tinting; see the [MIT license](assets/fluent/LICENSE).
 

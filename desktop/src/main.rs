@@ -12,19 +12,19 @@ use eframe::egui::{self, RichText};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
+    Connect,
     Projects,
-    Browser,
     Jobs,
     Settings,
 }
 
 impl Page {
-    const ALL: [Self; 4] = [Self::Projects, Self::Browser, Self::Jobs, Self::Settings];
+    const ALL: [Self; 4] = [Self::Connect, Self::Projects, Self::Jobs, Self::Settings];
 
     fn label(self) -> &'static str {
         match self {
             Self::Projects => "Projects",
-            Self::Browser => "Browser sharing",
+            Self::Connect => "Connect",
             Self::Jobs => "Coder jobs",
             Self::Settings => "Settings",
         }
@@ -33,7 +33,7 @@ impl Page {
     fn icon(self, color: egui::Color32) -> egui::Image<'static> {
         match self {
             Self::Projects => icons::projects(color),
-            Self::Browser => icons::browser(color),
+            Self::Connect => icons::link(color),
             Self::Jobs => icons::jobs(color),
             Self::Settings => icons::settings(color),
         }
@@ -64,7 +64,7 @@ impl Desktop {
             == Some("true");
         style::apply(&cc.egui_ctx, dark);
         Self {
-            page: Page::Projects,
+            page: Page::Connect,
             dark,
             browser: browser_ui::BrowserShare::new(cc),
             console: projects_ui::Console::new(cc.storage),
@@ -160,14 +160,18 @@ impl Desktop {
                 }
                 page_scroll(ui, self.page.label(), |ui| {
                     ui.label(
-                        RichText::new(self.page.label())
-                            .size(if compact { 24. } else { 28. })
-                            .strong(),
+                        RichText::new(if self.page == Page::Connect {
+                            "Connect to Coder"
+                        } else {
+                            self.page.label()
+                        })
+                        .size(if compact { 24. } else { 28. })
+                        .strong(),
                     );
                     ui.add_space(16.);
                     match self.page {
                         Page::Projects => self.console.projects(ui),
-                        Page::Browser => self.browser.render(ui),
+                        Page::Connect => self.browser.render(ui),
                         Page::Jobs => self.console.jobs(ui, self.browser.host()),
                         Page::Settings => self.console.diagnostics(ui),
                     }
