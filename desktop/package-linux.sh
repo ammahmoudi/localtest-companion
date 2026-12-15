@@ -14,6 +14,9 @@ chmod 0755 "$root"
 install -Dm755 target/release/localtest-desktop "$root/usr/bin/localtest-desktop"
 install -Dm644 ../LICENSE "$root/usr/share/doc/localtest-desktop/copyright"
 install -Dm644 assets/fluent/LICENSE "$root/usr/share/doc/localtest-desktop/fluent-icons-license"
+for license in assets/licenses/*.txt; do
+    install -Dm644 "$license" "$root/usr/share/doc/localtest-desktop/${license##*/}"
+done
 install -Dm644 README.md "$root/usr/share/doc/localtest-desktop/README.md"
 # The desktop icon uses the original (dark) Fluent outline against its own tile.
 mkdir -p "$root/usr/share/icons/hicolor/scalable/apps" "$root/usr/share/applications" "$root/DEBIAN"

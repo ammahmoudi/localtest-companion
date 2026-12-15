@@ -3,6 +3,11 @@ use crate::{
     style,
 };
 use eframe::egui::{self, RichText};
+use shadcn_egui::components::{
+    select::Select,
+    tabs::{Tabs, TabsVariant},
+    textarea::Textarea,
+};
 use std::time::Duration;
 
 const STATUS_FOOTER: &str =
@@ -11,6 +16,7 @@ const ARGUMENT_HELP: &str =
     "One argument per line. Empty lines are skipped; spaces, quotes, and flags are literal.";
 
 const RUNTIME_STORAGE_KEY: &str = "projects-runtime";
+const FIELD_MAX_WIDTH: f32 = 560.0;
 
 pub struct Console {
     runner: Runner,
@@ -74,13 +80,15 @@ impl Console {
                 ui.label("Choose a runtime where Localtest is already installed, or retry once Localtest is available in this runtime. Browser sharing still works.");
                 ui.horizontal_wrapped(|ui| {
                     self.open_settings |= primary(ui, true, "Configure runtime");
-                    retry = button(ui, ready, "Retry project load");
+                    retry = ui
+                        .add_enabled(ready, style::secondary("Retry project load"))
+                        .clicked();
                     let label = if *show_output {
                         "Hide command output"
                     } else {
                         "Show command output"
                     };
-                    if ui.link(label).clicked() {
+                    if ui.add(style::quiet(label)).clicked() {
                         *show_output = !*show_output;
                     }
                 });
@@ -95,7 +103,7 @@ impl Console {
         }
         ui.horizontal_wrapped(|ui| {
             self.runtime.show_label(ui, "Runtime:");
-            self.open_settings |= ui.link("Configure runtime").clicked();
+            self.open_settings |= ui.add(style::quiet("Configure runtime")).clicked();
         });
         if matches!(self.projects.list, ProjectList::Failed(_)) {
             ui.label("Check that Localtest is available in this runtime. Use Settings to run doctor or change runtimes.");
@@ -272,10 +280,13 @@ impl Console {
             ui.scroll_to_cursor(Some(egui::Align::Min));
         }
         if let Some(active) = &self.active {
-            ui.label(format!(
-                "Running: {} · {}",
-                active.title, active.destination
-            ));
+            ui.horizontal_wrapped(|ui| {
+                ui.spinner();
+                ui.label(format!(
+                    "Running: {} · {}",
+                    active.title, active.destination
+                ));
+            });
             ui.weak("Wait for this command to finish before starting another.");
         }
     }
@@ -339,12 +350,23 @@ struct Report {
 }
 
 impl Report {
+    fn jump_button(&self, ui: &mut egui::Ui) -> bool {
+        let label = if self.outcome.success {
+            "View latest output"
+        } else {
+            "View command error"
+        };
+        ui.add(style::quiet(label)).clicked()
+    }
+
     fn show(&self, ui: &mut egui::Ui, salt: &str) {
-        style::surface(ui, |ui| {
+        style::section(ui, |ui| {
+            let label = ui.heading("Command output");
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new(&self.title).strong());
                 ui.weak(&self.destination);
-                if !self.outcome.output.is_empty() && ui.button("Copy output").clicked() {
+                if !self.outcome.output.is_empty() && ui.add(style::quiet("Copy output")).clicked()
+                {
                     ui.ctx().copy_text(self.outcome.output.clone());
                 }
             });
@@ -355,22 +377,31 @@ impl Report {
             }
             if self.outcome.output.trim().is_empty() {
                 ui.weak("No command output.");
-            } else {
-                egui::ScrollArea::vertical()
-                    .id_salt(salt)
-                    .max_height(200.0)
-                    .show(ui, |ui| {
-                        let label = ui.label("Command output");
-                        let mut text = self.outcome.output.as_str();
-                        ui.add(
-                            egui::TextEdit::multiline(&mut text)
-                                .font(egui::TextStyle::Monospace)
-                                .desired_rows(1)
-                                .desired_width(ui.available_width().max(0.0)),
-                        )
-                        .labelled_by(label.id);
-                    });
+                return;
             }
+
+            let p = style::Palette::from_ui(ui);
+            egui::Frame::new()
+                .fill(p.subtle)
+                .corner_radius(4)
+                .inner_margin(egui::Margin::same(8))
+                .show(ui, |ui| {
+                    egui::ScrollArea::vertical()
+                        .id_salt(salt)
+                        .auto_shrink([false, true])
+                        .max_height(200.0)
+                        .show(ui, |ui| {
+                            let mut text = self.outcome.output.as_str();
+                            ui.add(
+                                egui::TextEdit::multiline(&mut text)
+                                    .frame(egui::Frame::NONE)
+                                    .font(egui::TextStyle::Monospace)
+                                    .desired_rows(1)
+                                    .desired_width(ui.available_width().max(0.0)),
+                            )
+                            .labelled_by(label.id);
+                        });
+                });
         });
     }
 }
@@ -490,23 +521,31 @@ impl Projects {
     }
 
     fn show(&mut self, ui: &mut egui::Ui, ready: bool, remote: bool) -> Option<ProjectCommand> {
-        tabs(
-            ui,
-            &mut self.tab,
-            [
-                (ProjectsTab::Registered, "Registered projects"),
-                (ProjectsTab::New, "New project"),
-            ],
-        );
         let mut command = None;
+        let mut view_output = false;
+        ui.horizontal_wrapped(|ui| {
+            tabs(
+                ui,
+                &mut self.tab,
+                [
+                    (ProjectsTab::Registered, "Registered projects"),
+                    (ProjectsTab::New, "New project"),
+                ],
+            );
+            if self.tab == ProjectsTab::Registered
+                && ui
+                    .add_enabled(ready, style::quiet("Refresh projects"))
+                    .clicked()
+            {
+                command = Some(ProjectCommand::Refresh);
+            }
+            view_output = self
+                .report
+                .as_ref()
+                .is_some_and(|report| report.jump_button(ui));
+        });
         match self.tab {
             ProjectsTab::Registered => {
-                ui.horizontal_wrapped(|ui| {
-                    ui.heading("Registered projects");
-                    if button(ui, ready, "Refresh projects") {
-                        command = Some(ProjectCommand::Refresh);
-                    }
-                });
                 match &self.list {
                     ProjectList::Unloaded | ProjectList::Loading => {
                         ui.weak("Reading projects and service states…");
@@ -516,24 +555,26 @@ impl Projects {
                     ProjectList::Ready(rows) if rows.is_empty() => {
                         ui.label("No projects registered in this runtime. Use New project to register one.");
                     }
-                    ProjectList::Ready(rows) => style::surface(ui, |ui| {
+                    ProjectList::Ready(rows) => {
                         select_project(ui, rows, &mut self.select, &mut self.actions);
                         if let Some(row) = rows.iter().find(|row| row.name == self.select) {
-                            project_summary(ui, row, remote);
-                            ui.separator();
+                            style::section(ui, |ui| project_summary(ui, row, remote));
                             if let Some(request) = self.actions.show(ui, &row.name, ready) {
                                 command = Some(ProjectCommand::Run(request));
                             }
                         }
-                    }),
+                    }
                 }
             }
-            ProjectsTab::New => style::surface(ui, |ui| {
+            ProjectsTab::New => {
                 command = self.register.show(ui, ready).map(ProjectCommand::Run);
-            }),
+            }
         }
 
         if let Some(report) = &self.report {
+            if view_output {
+                ui.scroll_to_cursor(Some(egui::Align::Min));
+            }
             report.show(ui, "project-output");
         }
         command
@@ -578,7 +619,7 @@ fn project_summary(ui: &mut egui::Ui, row: &ProjectRow, remote: bool) {
     });
     ui.horizontal_wrapped(|ui| {
         ui.label("Preview URL:");
-        ui.label(&row.url);
+        ui.monospace(&row.url);
         if row.is_preview {
             ui.hyperlink_to("Open preview", &row.url);
         }
@@ -588,7 +629,7 @@ fn project_summary(ui: &mut egui::Ui, row: &ProjectRow, remote: bool) {
     }
     ui.horizontal_wrapped(|ui| {
         ui.label("Mirror directory:");
-        ui.label(&row.mirror);
+        ui.monospace(&row.mirror);
     });
 }
 
@@ -619,8 +660,10 @@ struct Register {
 
 impl Register {
     fn show(&mut self, ui: &mut egui::Ui, ready: bool) -> Option<Request> {
-        let heading = ui.heading("New project");
-        ui.weak("Register a one-way source mirror. Coder is authoritative; registration does not start the app.");
+        let heading = ui.heading("Register a source mirror");
+        ui.weak(
+            "Coder is authoritative for the one-way mirror. Registration does not start the app.",
+        );
         tabs(
             ui,
             &mut self.tab,
@@ -630,17 +673,16 @@ impl Register {
             ],
         );
         ui.push_id(self.tab as u8, |ui| match self.tab {
-            RegisterTab::Basics => self.basics(ui),
+            RegisterTab::Basics => style::section(ui, |ui| self.basics(ui)),
             RegisterTab::Runtime if ui.available_width() >= 640.0 => {
                 ui.columns(2, |columns| {
-                    self.mirror_settings(&mut columns[0]);
-                    self.app_settings(&mut columns[1]);
+                    style::section(&mut columns[0], |ui| self.mirror_settings(ui));
+                    style::section(&mut columns[1], |ui| self.app_settings(ui));
                 });
             }
             RegisterTab::Runtime => {
-                self.mirror_settings(ui);
-                ui.separator();
-                self.app_settings(ui);
+                style::section(ui, |ui| self.mirror_settings(ui));
+                style::section(ui, |ui| self.app_settings(ui));
             }
         });
         if !primary(ui, ready, "Register project") {
@@ -806,103 +848,137 @@ impl ProjectActions {
     }
 
     fn app(ui: &mut egui::Ui, project: &str, ready: bool) -> Option<Request> {
-        ui.heading("App service");
         let mut request = None;
-        ui.horizontal_wrapped(|ui| {
-            if primary(ui, ready, "Start / restart app") {
-                request = Some(
-                    Request::new(format!("Start app: {project}"), ["start", project])
-                        .then(Finish::Lifecycle),
-                );
-            }
-            if button(ui, ready, "Stop app") {
-                request = Some(
-                    Request::new(format!("Stop app: {project}"), ["stop", project])
-                        .then(Finish::Lifecycle),
-                );
-            }
+        style::section(ui, |ui| {
+            ui.heading("App service");
+            ui.weak("Start enables the service at login. Stop disables it and pauses sync without removing the mirror or its data.");
+            ui.horizontal_wrapped(|ui| {
+                if primary(ui, ready, "Start / restart app") {
+                    request = Some(
+                        Request::new(format!("Start app: {project}"), ["start", project])
+                            .then(Finish::Lifecycle),
+                    );
+                }
+                if ui
+                    .add_enabled(ready, style::destructive("Stop app"))
+                    .clicked()
+                {
+                    request = Some(
+                        Request::new(format!("Stop app: {project}"), ["stop", project])
+                            .then(Finish::Lifecycle),
+                    );
+                }
+            });
         });
-        ui.weak("Start enables the service at login. Stop disables it and pauses sync without removing the mirror or its data.");
-        ui.separator();
-        ui.heading("Inspect app");
-        ui.horizontal_wrapped(|ui| {
-            for (label, args) in [
-                ("App status", &["run", project, "status"][..]),
-                ("Recent logs", &["run", project, "journal", "80"][..]),
-                ("Sync status", &["sync-status", project][..]),
-                ("Config path", &["config", project][..]),
-            ] {
-                if button(ui, ready, label) {
+        style::section(ui, |ui| {
+            ui.heading("Inspect app");
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .add_enabled(ready, style::secondary("Recent logs"))
+                    .clicked()
+                {
                     request = Some(Request::new(
-                        format!("{label}: {project}"),
-                        args.iter().copied(),
+                        format!("Recent logs: {project}"),
+                        ["run", project, "journal", "80"],
                     ));
                 }
-            }
+                let more = ui.add_enabled(ready, style::quiet("Other checks").has_popup(true));
+                if ready {
+                    egui::Popup::menu(&more).show(|ui| {
+                        for (label, args) in [
+                            ("App status", &["run", project, "status"][..]),
+                            ("Sync status", &["sync-status", project][..]),
+                            ("Config path", &["config", project][..]),
+                        ] {
+                            if ui.add(style::quiet(label)).clicked() {
+                                request = Some(Request::new(
+                                    format!("{label}: {project}"),
+                                    args.iter().copied(),
+                                ));
+                                ui.close();
+                            }
+                        }
+                    });
+                }
+            });
         });
         request
     }
 
     fn bridge(&mut self, ui: &mut egui::Ui, project: &str, ready: bool) -> Option<Request> {
-        ui.heading("Command bridge");
-        ui.weak("The outbound bridge receives action requests from Coder independently of the app service.");
         let mut request = None;
-        ui.horizontal_wrapped(|ui| {
-            if button(ui, ready, "Bridge status") {
-                request = Some(Request::new(
-                    format!("Bridge status: {project}"),
-                    ["bridge", "status", project],
-                ));
-            }
-            if button(ui, ready, "Disable bridge") {
-                request = Some(Request::new(
-                    format!("Disable bridge: {project}"),
-                    ["bridge", "disable", project],
-                ));
-            }
-        });
-        ui.weak("Disabling stops bridge requests without stopping the app.");
-        ui.separator();
-        let valid = self
-            .broker
-            .line(ui, "Broker path in Coder", self.enable_attempted, |s| {
-                if s.is_empty() {
-                    None
-                } else {
-                    absolute_error(s)
+        style::section(ui, |ui| {
+            ui.heading("Command bridge");
+            ui.weak("The outbound bridge receives action requests from Coder independently of the app service. Disabling it stops requests without stopping the app.");
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .add_enabled(ready, style::secondary("Bridge status"))
+                    .clicked()
+                {
+                    request = Some(Request::new(
+                        format!("Bridge status: {project}"),
+                        ["bridge", "status", project],
+                    ));
+                }
+                if ui
+                    .add_enabled(ready, style::destructive("Disable bridge"))
+                    .clicked()
+                {
+                    request = Some(Request::new(
+                        format!("Disable bridge: {project}"),
+                        ["bridge", "disable", project],
+                    ));
                 }
             });
-        ui.weak("Enter the absolute path to companion/remote.py inside Coder the first time. Leave blank to reuse the saved path.");
-        if primary(ui, ready, "Enable / reload bridge") {
-            self.enable_attempted = true;
-            ui.ctx().request_repaint();
-            if valid {
-                let mut enable = Request::new(
-                    format!("Enable bridge: {project}"),
-                    ["bridge", "enable", project],
-                );
-                enable.option("--broker", self.broker.get());
-                request = Some(enable);
+        });
+        style::section(ui, |ui| {
+            ui.heading("Broker configuration");
+            let valid = self
+                .broker
+                .line(ui, "Broker path in Coder", self.enable_attempted, |s| {
+                    if s.is_empty() {
+                        None
+                    } else {
+                        absolute_error(s)
+                    }
+                });
+            ui.weak("Enter the absolute path to companion/remote.py inside Coder the first time. Leave blank to reuse the saved path.");
+            if primary(ui, ready, "Enable / reload bridge") {
+                self.enable_attempted = true;
+                ui.ctx().request_repaint();
+                if valid {
+                    let mut enable = Request::new(
+                        format!("Enable bridge: {project}"),
+                        ["bridge", "enable", project],
+                    );
+                    enable.option("--broker", self.broker.get());
+                    request = Some(enable);
+                }
             }
-        }
+        });
         request
     }
 
     fn named_actions(&mut self, ui: &mut egui::Ui, project: &str, ready: bool) -> Option<Request> {
-        ui.heading("Named actions");
         tabs(
             ui,
             &mut self.action_tab,
             [(ActionTab::Run, "Run"), (ActionTab::Register, "Register")],
         );
-        ui.push_id(self.action_tab as u8, |ui| match self.action_tab {
-            ActionTab::Run => self.run_action(ui, project, ready),
-            ActionTab::Register => self.register_action(ui, project, ready),
-        })
-        .inner
+        let mut request = None;
+        style::section(ui, |ui| {
+            request = ui
+                .push_id(self.action_tab as u8, |ui| match self.action_tab {
+                    ActionTab::Run => self.run_action(ui, project, ready),
+                    ActionTab::Register => self.register_action(ui, project, ready),
+                })
+                .inner;
+        });
+        request
     }
 
     fn run_action(&mut self, ui: &mut egui::Ui, project: &str, ready: bool) -> Option<Request> {
+        ui.heading("Run a named action");
         ui.weak("Run a saved action in the project runtime.");
         let form = &mut self.run;
         let name = form
@@ -932,6 +1008,7 @@ impl ProjectActions {
         project: &str,
         ready: bool,
     ) -> Option<Request> {
+        ui.heading("Register a named action");
         let form = &mut self.register;
         let name = form.name.line(ui, "Action name", form.submitted, |s| {
             name_error(s).or_else(|| {
@@ -950,7 +1027,7 @@ impl ProjectActions {
         ui.weak("Leave the working directory blank to use the project root.");
         let command = form
             .text
-            .edit(ui, "Bash command (required)", 3, form.submitted, |s| {
+            .edit(ui, "Bash command (required)", true, form.submitted, |s| {
                 text_error(s).or_else(|| {
                     invalid(
                         !s.trim().is_empty(),
@@ -1053,14 +1130,17 @@ impl Jobs {
         let mut command = None;
         if ui.available_width() >= 720.0 {
             ui.columns(2, |columns| {
-                style::surface(&mut columns[0], |ui| {
+                style::section(&mut columns[0], |ui| {
                     command = self.form(ui, default_host, ready);
                 });
                 self.show_report(&mut columns[1]);
             });
         } else {
-            let view_output = self.report.is_some() && ui.link("View latest output").clicked();
-            style::surface(ui, |ui| {
+            let view_output = self
+                .report
+                .as_ref()
+                .is_some_and(|report| report.jump_button(ui));
+            style::section(ui, |ui| {
                 command = self.form(ui, default_host, ready);
             });
             if view_output {
@@ -1075,7 +1155,7 @@ impl Jobs {
         if let Some(report) = &self.report {
             report.show(ui, "coder-output");
         } else {
-            style::surface(ui, |ui| {
+            style::section(ui, |ui| {
                 ui.heading("Command output");
                 ui.weak("Results appear here when a command finishes.");
             });
@@ -1180,20 +1260,21 @@ impl Jobs {
 
     fn history(&mut self, ui: &mut egui::Ui, ready: bool) -> Option<(JobAction, bool)> {
         if let Some(receipt) = &self.latest {
-            ui.label(format!(
-                "Last captured ID on {}: {}",
-                receipt.host, receipt.id
-            ));
+            ui.weak(format!("Last job captured on {}", receipt.host));
             ui.horizontal_wrapped(|ui| {
-                if button(ui, ready, "Use captured job ID and alias") {
-                    self.job_id.value.clone_from(&receipt.id);
-                    self.host.value.clone_from(&receipt.host);
-                    ui.ctx().request_repaint();
-                }
-                if ui.button("Copy job ID").clicked() {
+                ui.monospace(&receipt.id);
+                if ui.add(style::quiet("Copy job ID")).clicked() {
                     ui.ctx().copy_text(receipt.id.clone());
                 }
             });
+            if ui
+                .add_enabled(ready, style::secondary("Use captured job ID and alias"))
+                .clicked()
+            {
+                self.job_id.value.clone_from(&receipt.id);
+                self.host.value.clone_from(&receipt.host);
+                ui.ctx().request_repaint();
+            }
         }
         let job = self.job_id.line(
             ui,
@@ -1211,7 +1292,10 @@ impl Jobs {
             if primary(ui, ready, "Get result") {
                 selected = Some(JobAction::Result);
             }
-            if button(ui, ready, "Cancel pending job") {
+            if ui
+                .add_enabled(ready, style::destructive("Cancel pending job"))
+                .clicked()
+            {
                 selected = Some(JobAction::Cancel);
             }
         });
@@ -1412,8 +1496,7 @@ impl Diagnostics {
         ready: bool,
         current: &Runtime,
     ) -> (Option<Runtime>, Option<Target>) {
-        let mut result = (None, None);
-        style::surface(ui, |ui| result = self.controls(ui, ready, current));
+        let result = self.controls(ui, ready, current);
         if let Some(report) = &self.report {
             report.show(ui, "doctor-output");
         }
@@ -1426,68 +1509,30 @@ impl Diagnostics {
         ready: bool,
         current: &Runtime,
     ) -> (Option<Runtime>, Option<Target>) {
-        ui.heading("Runtime setup");
-        ui.horizontal_wrapped(|ui| current.show_label(ui, "Currently using:"));
-        ui.label("Choose where Localtest is already installed. No runtime is required for browser sharing.");
-        ui.horizontal_wrapped(|ui| {
-            for mode in RuntimeMode::ALL.into_iter().filter(|mode| mode.available()) {
-                if ui
-                    .selectable_value(&mut self.mode, mode, mode.label())
-                    .changed()
-                {
-                    self.submitted = false;
-                }
-            }
+        let mut applied = false;
+        let mut valid = false;
+        style::section(ui, |ui| {
+            ui.heading("Localtest runtime");
+            ui.horizontal_wrapped(|ui| current.show_label(ui, "Currently using:"));
+            ui.weak("Choose where Localtest is already installed. No runtime is required for browser sharing.");
+            self.select_runtime(ui);
+            valid = self.runtime_fields(ui);
+            let changed = self.mode != current.mode || self.endpoint() != current.endpoint;
+            applied = primary(ui, ready && changed, "Apply runtime");
         });
+
         let mode = self.mode;
-        let valid = ui
-            .push_id(mode.key(), |ui| match mode {
-                RuntimeMode::Browser => {
-                    ui.weak("Projects and Coder Jobs do not run commands in Browser only mode.");
-                    true
-                }
-                RuntimeMode::Native => {
-                    ui.weak("Uses Localtest installed on this Linux desktop.");
-                    true
-                }
-                RuntimeMode::Wsl => {
-                    let valid = self.distro.line(
-                        ui,
-                        "WSL distribution name",
-                        self.submitted,
-                        |s| mode.validate(s),
-                    );
-                    ui.weak("Leave blank to use the Windows default. Use a distribution with Linux Localtest and systemd already available.");
-                    valid
-                }
-                RuntimeMode::Remote => {
-                    let valid = self.remote.line(
-                        ui,
-                        "Linux host SSH alias",
-                        self.submitted,
-                        |s| mode.validate(s),
-                    );
-                    ui.weak("Use an existing SSH alias with a verified host key and working authentication. Localtest runs on that Linux host.");
-                    valid
-                }
-            })
-            .inner;
-        let endpoint = match mode {
-            RuntimeMode::Wsl => self.distro.get().trim(),
-            RuntimeMode::Remote => self.remote.get().trim(),
-            RuntimeMode::Browser | RuntimeMode::Native => "",
-        };
-        let changed = mode != current.mode || endpoint != current.endpoint;
-        let applied = primary(ui, ready && changed, "Apply runtime");
-        let doctor = if mode == RuntimeMode::Browser {
-            false
-        } else {
-            ui.separator();
-            ui.heading("Check dependencies");
-            ui.weak("Doctor checks installed dependencies, not Coder connectivity or app readiness. You can test a runtime before applying it.");
-            ui.horizontal_wrapped(|ui| mode.show_label(ui, "Doctor target:", endpoint));
-            button(ui, ready, "Run doctor")
-        };
+        let mut doctor = false;
+        if mode != RuntimeMode::Browser {
+            style::section(ui, |ui| {
+                ui.heading("Check dependencies");
+                ui.weak("Doctor checks installed dependencies, not Coder connectivity or app readiness. You can test a runtime before applying it.");
+                ui.horizontal_wrapped(|ui| mode.show_label(ui, "Doctor target:", self.endpoint()));
+                doctor = ui
+                    .add_enabled(ready, style::secondary("Run doctor"))
+                    .clicked();
+            });
+        }
         if applied || doctor {
             self.submitted = true;
             ui.ctx().request_repaint();
@@ -1495,14 +1540,79 @@ impl Diagnostics {
         (
             (applied && valid).then(|| Runtime {
                 mode,
-                endpoint: endpoint.to_owned(),
+                endpoint: self.endpoint().to_owned(),
             }),
             if doctor && valid {
-                mode.target(endpoint)
+                mode.target(self.endpoint())
             } else {
                 None
             },
         )
+    }
+
+    fn select_runtime(&mut self, ui: &mut egui::Ui) {
+        let mut modes = RuntimeMode::ALL.into_iter().filter(|mode| mode.available());
+        let available: [_; RuntimeMode::ALL.len()] = std::array::from_fn(|_| modes.next());
+        let labels = available.map(|mode| mode.map_or("", RuntimeMode::label));
+        let count = available.iter().flatten().count();
+        let mut selected = available
+            .iter()
+            .position(|&mode| mode == Some(self.mode))
+            .unwrap_or(count);
+        let label = ui.label("Runtime mode");
+        let width = ui.available_width().clamp(0.0, FIELD_MAX_WIDTH);
+        let response = ui
+            .add(Select::new("runtime-mode", &mut selected, &labels[..count]).width(width))
+            .labelled_by(label.id);
+        if response.changed()
+            && let Some(mode) = available[selected]
+        {
+            self.mode = mode;
+            self.submitted = false;
+        }
+    }
+
+    fn runtime_fields(&mut self, ui: &mut egui::Ui) -> bool {
+        let mode = self.mode;
+        ui.push_id(mode.key(), |ui| match mode {
+            RuntimeMode::Browser => {
+                ui.weak("Projects and Coder Jobs do not run commands in Browser only mode.");
+                true
+            }
+            RuntimeMode::Native => {
+                ui.weak("Uses Localtest installed on this Linux desktop.");
+                true
+            }
+            RuntimeMode::Wsl => {
+                let valid = self.distro.line(
+                    ui,
+                    "WSL distribution name",
+                    self.submitted,
+                    |s| mode.validate(s),
+                );
+                ui.weak("Leave blank to use the Windows default. Use a distribution with Linux Localtest and systemd already available.");
+                valid
+            }
+            RuntimeMode::Remote => {
+                let valid = self.remote.line(
+                    ui,
+                    "Linux host SSH alias",
+                    self.submitted,
+                    |s| mode.validate(s),
+                );
+                ui.weak("Use an existing SSH alias with a verified host key and working authentication. Localtest runs on that Linux host.");
+                valid
+            }
+        })
+        .inner
+    }
+
+    fn endpoint(&self) -> &str {
+        match self.mode {
+            RuntimeMode::Wsl => self.distro.get().trim(),
+            RuntimeMode::Remote => self.remote.get().trim(),
+            RuntimeMode::Browser | RuntimeMode::Native => "",
+        }
     }
 }
 
@@ -1528,40 +1638,55 @@ impl Field {
         ui: &mut egui::Ui,
         label: &str,
         submitted: bool,
-        validate: impl FnOnce(&str) -> Option<&'static str>,
+        validate: impl Fn(&str) -> Option<&'static str>,
     ) -> bool {
-        self.edit(ui, label, 1, submitted, validate)
+        self.edit(ui, label, false, submitted, validate)
     }
 
     fn area(&mut self, ui: &mut egui::Ui, label: &str, submitted: bool) -> bool {
-        self.edit(ui, label, 3, submitted, text_error)
+        self.edit(ui, label, true, submitted, text_error)
     }
 
     fn edit(
         &mut self,
         ui: &mut egui::Ui,
         label: &str,
-        rows: usize,
+        multiline: bool,
         submitted: bool,
-        validate: impl FnOnce(&str) -> Option<&'static str>,
+        validate: impl Fn(&str) -> Option<&'static str>,
     ) -> bool {
-        let label = ui.label(label);
-        let widget = if rows == 1 {
-            egui::TextEdit::singleline(&mut self.value)
-        } else {
-            egui::TextEdit::multiline(&mut self.value).desired_rows(rows)
-        };
-        let response = ui
-            .add(widget.desired_width(ui.available_width().clamp(0.0, 560.0)))
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 4.0;
+            let label = ui.label(label);
+            let width = ui.available_width().clamp(0.0, FIELD_MAX_WIDTH);
+            let mut failure = validate(&self.value);
+            let invalid = failure.is_some() && (submitted || self.visited);
+            let response = if multiline {
+                ui.add(
+                    Textarea::new(&mut self.value)
+                        .desired_width(width)
+                        .monospace(true)
+                        .invalid(invalid),
+                )
+            } else {
+                ui.add(style::field(ui, &mut self.value, width).invalid(invalid))
+            }
             .labelled_by(label.id);
-        self.visited |= response.lost_focus();
-        let failure = validate(&self.value);
-        if let Some(message) = failure
-            && (submitted || self.visited)
-        {
-            error(ui, message);
-        }
-        failure.is_none()
+            if response.lost_focus() && !self.visited {
+                self.visited = true;
+                ui.ctx().request_repaint();
+            }
+            if response.changed() {
+                failure = validate(&self.value);
+            }
+            if let Some(message) = failure
+                && (submitted || self.visited)
+            {
+                error(ui, message);
+            }
+            failure.is_none()
+        })
+        .inner
     }
 }
 
@@ -1570,20 +1695,21 @@ fn tabs<T: Copy + PartialEq, const N: usize>(
     selected: &mut T,
     choices: [(T, &str); N],
 ) {
-    ui.horizontal_wrapped(|ui| {
-        for (tab, label) in choices {
-            ui.selectable_value(selected, tab, label);
-        }
-    });
-}
-
-fn button(ui: &mut egui::Ui, ready: bool, label: &str) -> bool {
-    ui.add_enabled(ready, egui::Button::new(label)).clicked()
+    let labels = choices.map(|(_, label)| label);
+    let mut active = choices
+        .iter()
+        .position(|(tab, _)| *tab == *selected)
+        .unwrap_or(0);
+    if ui
+        .add(Tabs::new(&mut active, &labels).variant(TabsVariant::Line))
+        .changed()
+    {
+        *selected = choices[active].0;
+    }
 }
 
 fn primary(ui: &mut egui::Ui, ready: bool, label: &str) -> bool {
-    ui.add_enabled(ready, style::primary(ui, label, ready))
-        .clicked()
+    ui.add_enabled(ready, style::primary(label)).clicked()
 }
 
 fn error(ui: &mut egui::Ui, message: &str) {

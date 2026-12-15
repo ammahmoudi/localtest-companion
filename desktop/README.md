@@ -54,3 +54,5 @@ The desktop app does not set up Coder credentials, install runtimes, or change e
 This shares the **entire browser profile reachable through the relay**, not an individual tab. Anyone with access to the workspace port can use the relay. Only use a trusted workspace; do not make that port public or use it on a shared workspace. The app remembers the host alias, but it does not reconnect on launch or store SSH credentials. Browsentic remains a separate integration.
 
 Desktop icons are from [Microsoft Fluent System Icons](https://github.com/microsoft/fluentui-system-icons/tree/acc9fdaa5aa29883ff9acf9b5c944c18d2eb7331). The vendored SVG paths are unchanged and normalized to white for theme tinting; see the [MIT license](assets/fluent/LICENSE).
+
+Desktop buttons and inputs use [shadcn-egui](https://github.com/oetiker/shadcn-egui); the interface uses IBM Plex Sans. The [component, font, and icon notices](assets/licenses/) ship with the downloads.

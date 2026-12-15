@@ -1,4 +1,11 @@
 use eframe::egui::{self, Color32, RichText};
+use shadcn_egui::{
+    FontName, Style, Theme,
+    components::{
+        button::{Button, ButtonVariant},
+        input::Input,
+    },
+};
 
 #[derive(Clone, Copy)]
 pub struct Palette {
@@ -21,33 +28,33 @@ impl Palette {
         let c = Color32::from_rgb;
         if dark {
             Self {
-                base: c(28, 29, 31),
-                surface: c(35, 36, 39),
-                subtle: c(45, 47, 51),
-                border: c(65, 69, 76),
-                text: c(241, 243, 246),
-                muted: c(173, 181, 193),
-                accent: c(153, 202, 252),
-                selected: c(45, 65, 91),
-                primary: c(153, 202, 252),
-                on_primary: c(17, 35, 57),
-                warning: c(244, 202, 139),
-                danger: c(255, 164, 157),
+                base: c(26, 27, 29),
+                surface: c(32, 33, 35),
+                subtle: c(40, 41, 44),
+                border: c(58, 60, 63),
+                text: c(239, 239, 237),
+                muted: c(172, 173, 176),
+                accent: c(173, 199, 255),
+                selected: c(48, 57, 78),
+                primary: c(238, 239, 242),
+                on_primary: c(28, 29, 33),
+                warning: c(239, 198, 129),
+                danger: c(251, 165, 157),
             }
         } else {
             Self {
-                base: c(245, 246, 248),
-                surface: c(255, 255, 255),
-                subtle: c(235, 239, 244),
-                border: c(207, 214, 223),
-                text: c(25, 30, 39),
-                muted: c(70, 83, 101),
-                accent: c(15, 91, 158),
-                selected: c(221, 235, 251),
-                primary: c(15, 108, 189),
+                base: c(252, 252, 250),
+                surface: c(246, 246, 243),
+                subtle: c(238, 238, 234),
+                border: c(218, 219, 215),
+                text: c(28, 29, 33),
+                muted: c(87, 89, 95),
+                accent: c(40, 79, 156),
+                selected: c(231, 236, 248),
+                primary: c(39, 43, 52),
                 on_primary: c(255, 255, 255),
-                warning: c(124, 76, 11),
-                danger: c(161, 41, 44),
+                warning: c(116, 72, 15),
+                danger: c(158, 40, 41),
             }
         }
     }
@@ -55,52 +62,77 @@ impl Palette {
     pub fn from_ui(ui: &egui::Ui) -> Self {
         Self::new(ui.visuals().dark_mode)
     }
+
+    fn kit(dark: bool) -> shadcn_egui::Palette {
+        let p = Self::new(dark);
+        shadcn_egui::Palette {
+            background: p.base,
+            foreground: p.text,
+            card: p.surface,
+            card_foreground: p.text,
+            popover: p.base,
+            popover_foreground: p.text,
+            primary: p.primary,
+            primary_foreground: p.on_primary,
+            secondary: p.subtle,
+            secondary_foreground: p.text,
+            muted: p.surface,
+            muted_foreground: p.muted,
+            accent: p.selected,
+            accent_foreground: p.accent,
+            destructive: if dark {
+                Color32::from_rgb(122, 42, 41)
+            } else {
+                p.danger
+            },
+            destructive_foreground: Color32::WHITE,
+            border: p.border,
+            input: p.border,
+            ring: p.accent,
+            ..if dark {
+                shadcn_egui::Palette::dark()
+            } else {
+                shadcn_egui::Palette::light()
+            }
+        }
+    }
 }
 
 pub fn apply(ctx: &egui::Context, dark: bool) {
-    let p = Palette::new(dark);
-    let mut visuals = if dark {
-        egui::Visuals::dark()
-    } else {
-        egui::Visuals::light()
-    };
-    visuals.panel_fill = p.base;
-    visuals.window_fill = p.surface;
-    visuals.extreme_bg_color = p.surface;
-    visuals.faint_bg_color = p.subtle;
-    visuals.hyperlink_color = p.accent;
-    visuals.error_fg_color = p.danger;
-    visuals.warn_fg_color = p.warning;
-    visuals.selection.bg_fill = p.selected;
-    visuals.selection.stroke = egui::Stroke::new(1.5_f32, p.accent);
-    visuals.widgets.noninteractive.fg_stroke.color = p.text;
-    for (state, background, border) in [
-        (&mut visuals.widgets.inactive, p.surface, p.border),
-        (&mut visuals.widgets.hovered, p.subtle, p.accent),
-        (&mut visuals.widgets.active, p.selected, p.accent),
-        (&mut visuals.widgets.open, p.subtle, p.accent),
-    ] {
-        state.bg_fill = background;
-        state.weak_bg_fill = background;
-        state.bg_stroke = egui::Stroke::new(1_f32, border);
-        state.fg_stroke.color = p.text;
-        state.corner_radius = egui::CornerRadius::same(6);
+    let mut theme = Theme::new(Style::nova(), Palette::kit(false), Palette::kit(true), 7.);
+    if let Some(plex) = shadcn_egui::fonts::files(FontName::IbmPlexSans) {
+        theme = theme.fonts(plex, None);
     }
-    let theme = if dark {
+    theme.apply(ctx);
+    for (mode, dark) in [(egui::Theme::Light, false), (egui::Theme::Dark, true)] {
+        let p = Palette::new(dark);
+        ctx.style_mut_of(mode, |s| {
+            s.spacing.item_spacing = egui::vec2(8., 8.);
+            s.spacing.button_padding = egui::vec2(12., 6.);
+            s.spacing.interact_size.y = 34.;
+            s.interaction.selectable_labels = false;
+            s.visuals.hyperlink_color = p.accent;
+            s.visuals.error_fg_color = p.danger;
+            s.visuals.warn_fg_color = p.warning;
+        });
+    }
+    set_mode(ctx, dark);
+}
+
+pub fn set_mode(ctx: &egui::Context, dark: bool) {
+    ctx.set_theme(if dark {
         egui::Theme::Dark
     } else {
         egui::Theme::Light
-    };
-    ctx.set_visuals_of(theme, visuals);
-    ctx.set_theme(theme);
-    ctx.all_styles_mut(|s| {
-        s.spacing.item_spacing = egui::vec2(8., 8.);
-        s.spacing.button_padding = egui::vec2(12., 6.);
-        s.spacing.interact_size.y = 36.;
-        s.interaction.selectable_labels = false;
-        s.text_styles
-            .insert(egui::TextStyle::Body, egui::FontId::proportional(14.));
     });
+}
+
+pub fn section(ui: &mut egui::Ui, content: impl FnOnce(&mut egui::Ui)) {
+    ui.add_space(8.);
+    ui.separator();
+    ui.add_space(8.);
+    ui.scope(content);
+    ui.add_space(8.);
 }
 
 pub fn surface(ui: &mut egui::Ui, content: impl FnOnce(&mut egui::Ui)) {
@@ -108,7 +140,7 @@ pub fn surface(ui: &mut egui::Ui, content: impl FnOnce(&mut egui::Ui)) {
     egui::Frame::new()
         .fill(p.surface)
         .stroke(egui::Stroke::new(1_f32, p.border))
-        .corner_radius(10)
+        .corner_radius(6)
         .inner_margin(egui::Margin::same(16))
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
@@ -116,18 +148,26 @@ pub fn surface(ui: &mut egui::Ui, content: impl FnOnce(&mut egui::Ui)) {
         });
 }
 
-pub fn primary(ui: &egui::Ui, text: &str, enabled: bool) -> egui::Button<'static> {
-    let p = Palette::from_ui(ui);
-    egui::Button::new(RichText::new(text.to_owned()).strong().color(if enabled {
-        p.on_primary
-    } else {
-        p.muted
-    }))
-    .fill(if enabled { p.primary } else { p.subtle })
+pub fn primary(text: &str) -> Button {
+    Button::new(text)
+}
+
+pub fn secondary(text: &str) -> Button {
+    Button::new(text).variant(ButtonVariant::Outline)
+}
+pub fn quiet(text: &str) -> Button {
+    Button::new(text).variant(ButtonVariant::Ghost)
+}
+pub fn destructive(text: &str) -> Button {
+    Button::new(text).variant(ButtonVariant::Destructive)
+}
+
+pub fn field<'a>(ui: &egui::Ui, value: &'a mut dyn egui::TextBuffer, max_width: f32) -> Input<'a> {
+    Input::new(value).max_width(ui.available_width().min(max_width).max(0.))
 }
 
 pub fn status(ui: &mut egui::Ui, text: &str, color: Color32) {
-    let (dot, _) = ui.allocate_exact_size(egui::vec2(9., 9.), egui::Sense::hover());
-    ui.painter().circle_filled(dot.center(), 3.5, color);
-    ui.label(RichText::new(text).strong().color(color));
+    let (dot, _) = ui.allocate_exact_size(egui::vec2(8., 8.), egui::Sense::hover());
+    ui.painter().circle_filled(dot.center(), 3., color);
+    ui.label(RichText::new(text).color(color));
 }

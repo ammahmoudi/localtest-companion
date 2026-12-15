@@ -37,16 +37,10 @@ impl Page {
             Self::Settings => icons::settings(color),
         }
     }
-
-    fn description(self) -> &'static str {
-        match self {
-            Self::Projects => "Run and inspect Coder projects on your selected Linux runtime.",
-            Self::Browser => "Give a trusted workspace temporary access to Edge or Chrome.",
-            Self::Jobs => "Ask a connected local project to run a registered action.",
-            Self::Settings => "Choose where Localtest runs and check its tools.",
-        }
-    }
 }
+
+const SIDEBAR_WIDTH: f32 = 188.;
+const PAGE_WIDTH: f32 = 960.;
 
 fn use_sidebar(width: f32) -> bool {
     width >= 980.
@@ -82,9 +76,12 @@ impl Desktop {
             let active = page == self.page;
             let color = if active { p.accent } else { p.text };
             let button = if full_width {
-                egui::Button::new(())
-                    .left_text((page.icon(color), RichText::new(page.label()).color(color)))
-                    .min_size(egui::vec2(ui.available_width(), 40.))
+                egui::Button::new((
+                    page.icon(color),
+                    RichText::new(page.label()).color(color),
+                    egui::Atom::grow(),
+                ))
+                .min_size(egui::vec2(ui.available_width(), 36.))
             } else {
                 egui::Button::image_and_text(
                     page.icon(color),
@@ -103,26 +100,15 @@ impl Desktop {
 
     fn brand(&mut self, ui: &mut egui::Ui) {
         let p = style::Palette::from_ui(ui);
-        ui.add(icons::link(p.accent));
-        ui.label(RichText::new("Localtest").size(21.).strong());
+        ui.add(icons::link(p.muted));
+        ui.label(RichText::new("Localtest").size(18.).strong());
     }
 
     fn sidebar(&mut self, ui: &mut egui::Ui) {
-        let p = style::Palette::from_ui(ui);
         ui.horizontal(|ui| self.brand(ui));
-        ui.label(RichText::new("Companion").size(13.).color(p.muted));
-        ui.add_space(24.);
+        ui.add_space(16.);
         self.navigate(ui, true);
         ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-            ui.label(
-                RichText::new(if cfg!(windows) {
-                    "Windows desktop"
-                } else {
-                    "Linux desktop"
-                })
-                .size(12.)
-                .color(p.muted),
-            );
             self.theme_button(ui);
         });
     }
@@ -139,7 +125,7 @@ impl Desktop {
             .clicked()
         {
             self.dark = !self.dark;
-            style::apply(ui.ctx(), self.dark);
+            style::set_mode(ui.ctx(), self.dark);
         }
     }
 
@@ -174,15 +160,10 @@ impl Desktop {
                 page_scroll(ui, self.page.label(), |ui| {
                     ui.label(
                         RichText::new(self.page.label())
-                            .size(if compact { 25. } else { 30. })
+                            .size(if compact { 24. } else { 28. })
                             .strong(),
                     );
-                    ui.label(
-                        RichText::new(self.page.description())
-                            .size(15.)
-                            .color(p.muted),
-                    );
-                    ui.add_space(12.);
+                    ui.add_space(16.);
                     match self.page {
                         Page::Projects => self.console.projects(ui),
                         Page::Browser => self.browser.render(ui),
@@ -207,7 +188,7 @@ fn page_scroll(
         .auto_shrink([false, false])
         .show(ui, |ui| {
             // set_max_width assigns a width; it does not cap the existing viewport.
-            ui.set_max_width(ui.available_width().min(1100.));
+            ui.set_max_width(ui.available_width().min(PAGE_WIDTH));
             render(ui);
         })
 }
@@ -222,8 +203,9 @@ impl eframe::App for Desktop {
         let wide = use_sidebar(ui.available_width());
         if wide {
             egui::Panel::left("localtest-sidebar")
-                .exact_size(202.)
+                .exact_size(SIDEBAR_WIDTH)
                 .resizable(false)
+                .show_separator_line(true)
                 .frame(
                     egui::Frame::new()
                         .fill(p.surface)
@@ -257,7 +239,7 @@ fn main() -> eframe::Result {
 
 #[cfg(test)]
 mod tests {
-    use super::{egui, page_scroll, style, use_sidebar};
+    use super::{PAGE_WIDTH, SIDEBAR_WIDTH, egui, page_scroll, style, use_sidebar};
 
     #[test]
     fn cards_fit_inside_the_scroll_viewport_with_a_sidebar_and_scrollbar() {
@@ -274,7 +256,7 @@ mod tests {
                 };
                 let mut frame = ctx.run_ui(input, |ui| {
                     if use_sidebar(width) {
-                        egui::Panel::left("sidebar").exact_size(202.).show(ui, |_| {});
+                        egui::Panel::left("sidebar").exact_size(SIDEBAR_WIDTH).show(ui, |_| {});
                     }
                     egui::CentralPanel::default().show(ui, |ui| {
                         let output = page_scroll(ui, "test-page", |ui| {
@@ -285,7 +267,7 @@ mod tests {
                                 });
                             }
                         });
-                        let available = output.inner_rect.width().min(1100.);
+                        let available = output.inner_rect.width().min(PAGE_WIDTH);
                         assert!(
                             (output.content_size.x - available).abs() <= 1.,
                             "a card extends past the page at {width}px: content {}, available {available}",

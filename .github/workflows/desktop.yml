@@ -49,6 +49,7 @@ jobs:
           mkdir -p dist/portable
           cp "target/release/${{ matrix.binary }}" README.md ../LICENSE dist/portable/
           cp assets/fluent/LICENSE dist/portable/FLUENT-ICONS-LICENSE
+          cp -r assets/licenses dist/portable/
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact }}-portable

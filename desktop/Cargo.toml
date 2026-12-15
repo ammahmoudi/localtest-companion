@@ -9,5 +9,6 @@ publish = false
 [dependencies]
 eframe = { version = "0.38.0", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "persistence", "wayland", "x11"] }
 egui_extras = { version = "0.38.0", default-features = false, features = ["svg"] }
+shadcn-egui = { version = "0.10.1", features = ["font-ibm-plex-sans"] }
 ureq = { version = "3.1", default-features = false, features = ["json"] }
 serde_json = "1"

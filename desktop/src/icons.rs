@@ -23,6 +23,3 @@ fluent_icon!(settings, "settings");
 fluent_icon!(link, "link");
 fluent_icon!(sun, "weather_sunny");
 fluent_icon!(moon, "weather_moon");
-fluent_icon!(refresh, "arrow_sync");
-fluent_icon!(copy, "copy");
-fluent_icon!(arrow_right, "arrow_right");
