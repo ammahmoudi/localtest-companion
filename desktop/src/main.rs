@@ -7,6 +7,7 @@ mod projects_ui;
 mod share;
 mod ssh;
 mod style;
+mod wsl;
 
 use eframe::egui::{self, RichText};
 

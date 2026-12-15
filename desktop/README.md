@@ -26,13 +26,13 @@ A successful release build places `localtest-desktop` (`localtest-desktop.exe` o
 
 ## Manage Localtest projects
 
-Choose a runtime in **Settings**:
+Choose a runtime directly on **Projects**, or change it in **Settings**:
 
 | Runtime | What needs to exist |
 | --- | --- |
 | No project runtime | No Localtest installation or WSL. Connect and Coder jobs remain available; project controls are inactive. |
 | Native Linux | Localtest installed on this Linux desktop via the [repository setup guide](../README.md#2-prepare-ubuntu). |
-| Ubuntu in WSL | An Ubuntu distribution with Localtest installed. Choose the distribution explicitly when it is not the Windows default. |
+| WSL distribution | A Linux distribution with Localtest installed and systemd enabled. Select an installed distribution by name, or use **Windows default**. |
 | Remote Linux | An existing Linux host with Localtest installed and reachable by OpenSSH. Its destination is separate from the Coder workspace destination. |
 
 Use **Run doctor** to check the selected runtime. Project paths, local mirrors, and commands refer to that selected Linux machine, not the Windows filesystem. Set up shell-only runtime managers through the project’s setup/start commands, or register that profile from a configured Linux terminal so it captures the intended PATH.

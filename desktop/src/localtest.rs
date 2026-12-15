@@ -59,7 +59,7 @@ impl Runner {
             Target::Wsl(_) if !cfg!(windows) => {
                 return Err("The WSL target is available on Windows only.".into());
             }
-            Target::Wsl(distro) if distro.starts_with('-') || !no_controls(distro) => {
+            Target::Wsl(distro) if !crate::wsl::valid_name(distro) => {
                 return Err(
                     "Enter a WSL distribution name, or leave it empty for the default.".into(),
                 );
@@ -204,6 +204,10 @@ fn spawn_local(args: &[String]) -> io::Result<(Child, PipeReader)> {
 }
 
 fn spawn_wsl(distro: &str, args: &[String]) -> io::Result<(Child, PipeReader)> {
+    spawn(wsl_command(distro, args))
+}
+
+fn wsl_command(distro: &str, args: &[String]) -> Command {
     let mut command = Command::new("wsl.exe");
     if !distro.is_empty() {
         command.args(["--distribution", distro]);
@@ -212,7 +216,7 @@ fn spawn_wsl(distro: &str, args: &[String]) -> io::Result<(Child, PipeReader)> {
         .env("WSL_UTF8", "1")
         .args(["--exec", "/bin/sh", "-c", LAUNCHER, "localtest"])
         .args(args);
-    spawn(command)
+    command
 }
 
 enum SshCli {
@@ -422,6 +426,19 @@ mod tests {
             }
             assert_eq!(outcome.stdout, expected);
         }
+    }
+
+    #[test]
+    fn wsl_project_commands_keep_the_selected_distribution_as_one_argument() {
+        let request = ["status".to_owned()];
+        let named = wsl_command("Dev Linux", &request);
+        let default = wsl_command("", &request);
+        let default_args = default.get_args().collect::<Vec<_>>();
+        let named_args = named.get_args().collect::<Vec<_>>();
+        assert_eq!(&named_args[..2], ["--distribution", "Dev Linux"]);
+        assert_eq!(&named_args[2..], default_args);
+        assert_eq!(default_args.first().unwrap(), &"--exec");
+        assert_eq!(default_args.last().unwrap(), &"status");
     }
 
     #[test]

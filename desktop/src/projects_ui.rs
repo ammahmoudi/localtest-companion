@@ -1,7 +1,7 @@
 use crate::{
     localtest::{Outcome, Runner, Target, path_absolute, path_relative, project_name},
     ssh::{self, DESTINATION_HELP, Destination, MIRROR_HELP, Picker},
-    style,
+    style, wsl,
 };
 use eframe::egui::{self, RichText};
 use shadcn_egui::components::{
@@ -55,16 +55,13 @@ impl Console {
     }
 
     pub fn projects(&mut self, ui: &mut egui::Ui) {
-        self.poll(ui.ctx());
-        self.running(ui, Page::Projects);
         if self.runtime.mode == RuntimeMode::Browser {
-            self.runtime_prompt(
-                ui,
-                "No Localtest runtime configured",
-                "Browser sharing works on its own. Choose an existing Localtest runtime in Settings to manage projects.",
-            );
+            ui.label("Choose where to run Localtest. Projects in that runtime will appear here.");
+            self.diagnostics(ui);
             return;
         }
+        self.poll(ui.ctx());
+        self.running(ui, Page::Projects);
         if self.projects.refresh && !self.runner.busy() {
             self.load_projects(ui.ctx());
         }
@@ -146,14 +143,6 @@ impl Console {
                 Request::new("Doctor", ["doctor"]),
             );
         }
-    }
-
-    fn runtime_prompt(&mut self, ui: &mut egui::Ui, heading: &str, message: &str) {
-        style::surface(ui, |ui| {
-            ui.heading(heading);
-            ui.label(message);
-            self.open_settings |= primary(ui, true, "Configure runtime");
-        });
     }
 
     fn load_projects(&mut self, ctx: &egui::Context) {
@@ -1398,7 +1387,7 @@ impl RuntimeMode {
     fn validate(self, endpoint: &str) -> Option<&'static str> {
         match self {
             Self::Wsl => invalid(
-                !endpoint.trim_start().starts_with('-') && !endpoint.chars().any(char::is_control),
+                wsl::valid_name(endpoint.trim()),
                 "Enter the distribution name as listed by WSL.",
             ),
             Self::Remote => invalid(Destination::parse(endpoint).is_some(), DESTINATION_HELP),
@@ -1478,7 +1467,8 @@ impl Runtime {
 
 struct Diagnostics {
     mode: RuntimeMode,
-    distro: Field,
+    distro: String,
+    installed_wsl: wsl::Installed,
     remote: Field,
     saved_hosts: Picker,
     submitted: bool,
@@ -1487,15 +1477,20 @@ struct Diagnostics {
 
 impl Diagnostics {
     fn new(runtime: &Runtime) -> Self {
-        let (mut distro, mut remote) = (Field::default(), Field::default());
+        let (mut distro, mut remote) = (String::new(), Field::default());
         match runtime.mode {
-            RuntimeMode::Wsl => distro.value.clone_from(&runtime.endpoint),
+            RuntimeMode::Wsl => distro.clone_from(&runtime.endpoint),
             RuntimeMode::Remote => remote.value.clone_from(&runtime.endpoint),
             RuntimeMode::Browser | RuntimeMode::Native => {}
         }
         Self {
-            mode: runtime.mode,
+            mode: if runtime.mode == RuntimeMode::Browser && RuntimeMode::Wsl.available() {
+                RuntimeMode::Wsl
+            } else {
+                runtime.mode
+            },
             distro,
+            installed_wsl: wsl::Installed::default(),
             remote,
             saved_hosts: Picker::default(),
             submitted: false,
@@ -1531,7 +1526,11 @@ impl Diagnostics {
             self.select_runtime(ui);
             valid = self.runtime_fields(ui);
             let changed = self.mode != current.mode || self.endpoint() != current.endpoint;
-            applied = primary(ui, ready && changed, "Apply runtime");
+            applied = primary(
+                ui,
+                ready && changed && (self.mode != RuntimeMode::Wsl || valid),
+                "Apply runtime",
+            );
         });
 
         let mode = self.mode;
@@ -1542,7 +1541,10 @@ impl Diagnostics {
                 ui.weak("Doctor checks installed dependencies, not Coder connectivity or app readiness. You can test a runtime before applying it.");
                 ui.horizontal_wrapped(|ui| mode.show_label(ui, "Doctor target:", self.endpoint()));
                 doctor = ui
-                    .add_enabled(ready, style::secondary("Run doctor"))
+                    .add_enabled(
+                        ready && (mode != RuntimeMode::Wsl || valid),
+                        style::secondary("Run doctor"),
+                    )
                     .clicked();
             });
         }
@@ -1596,16 +1598,7 @@ impl Diagnostics {
                 ui.weak("Uses Localtest installed on this Linux desktop.");
                 true
             }
-            RuntimeMode::Wsl => {
-                let valid = self.distro.line(
-                    ui,
-                    "WSL distribution name",
-                    self.submitted,
-                    |s| mode.validate(s),
-                );
-                ui.weak("Leave blank to use the Windows default. Use a distribution with Linux Localtest and systemd already available.");
-                valid
-            }
+            RuntimeMode::Wsl => self.wsl_field(ui),
             RuntimeMode::Remote => {
                 let valid = self.remote.ssh_line(
                     ui,
@@ -1621,9 +1614,81 @@ impl Diagnostics {
         .inner
     }
 
+    fn wsl_field(&mut self, ui: &mut egui::Ui) -> bool {
+        self.installed_wsl.poll();
+        if matches!(self.installed_wsl, wsl::Installed::Unloaded) {
+            self.installed_wsl.refresh(ui.ctx());
+        }
+        let label = ui.label("Installed WSL distributions");
+        let mut valid = false;
+        match &self.installed_wsl {
+            wsl::Installed::Unloaded => {
+                unreachable!("WSL discovery starts when the picker is shown")
+            }
+            wsl::Installed::Loading(_) => {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label("Reading WSL distributions…");
+                });
+            }
+            wsl::Installed::Ready(names) if names.is_empty() => {
+                ui.label("No WSL distributions are installed. Set up a Linux distribution in Windows or choose Remote Linux via SSH.");
+            }
+            wsl::Installed::Failed(error) => {
+                ui.label("Could not list WSL distributions. Check that WSL has an installed distribution, then refresh, or choose Remote Linux via SSH.");
+                ui.collapsing("WSL command output", |ui| {
+                    ui.monospace(error);
+                });
+            }
+            wsl::Installed::Ready(names) => {
+                let selected = if self.distro.is_empty() {
+                    "Windows default"
+                } else {
+                    &self.distro
+                };
+                egui::ComboBox::from_id_salt("installed-wsl")
+                    .width(ui.available_width().min(FIELD_MAX_WIDTH))
+                    .selected_text(selected)
+                    .show_ui(ui, |ui| {
+                        if ui
+                            .selectable_label(self.distro.is_empty(), "Windows default")
+                            .clicked()
+                        {
+                            self.distro.clear();
+                        }
+                        for name in names {
+                            if ui.selectable_label(self.distro == *name, name).clicked() {
+                                self.distro.clone_from(name);
+                            }
+                        }
+                    })
+                    .response
+                    .labelled_by(label.id);
+                valid = self.distro.is_empty() || names.contains(&self.distro);
+                if !valid {
+                    error(
+                        ui,
+                        "That distribution is no longer listed. Choose an installed distribution.",
+                    );
+                }
+                ui.weak("Choose a distribution with Localtest installed and systemd enabled.");
+            }
+        }
+        if ui
+            .add_enabled(
+                !matches!(self.installed_wsl, wsl::Installed::Loading(_)),
+                style::quiet("Refresh distributions"),
+            )
+            .clicked()
+        {
+            self.installed_wsl.refresh(ui.ctx());
+        }
+        valid
+    }
+
     fn endpoint(&self) -> &str {
         match self.mode {
-            RuntimeMode::Wsl => self.distro.get().trim(),
+            RuntimeMode::Wsl => &self.distro,
             RuntimeMode::Remote => self.remote.get().trim(),
             RuntimeMode::Browser | RuntimeMode::Native => "",
         }
