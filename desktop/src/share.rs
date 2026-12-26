@@ -9,6 +9,8 @@ use std::{
 };
 
 pub const DEFAULT_WORKSPACE_PORT: u16 = 19242;
+const STARTUP_DEADLINE: Duration = Duration::from_secs(45);
+const VERIFYING: &str = "LOCALTEST_RELAY_VERIFYING";
 const READY: &str = "LOCALTEST_RELAY_READY";
 
 // The Coder workspace is Linux. Exit instead of announcing a share if sshd
@@ -17,6 +19,7 @@ const CHECK_REMOTE: &str = r#"python3 -u -c '
 import json, sys, urllib.request
 from pathlib import Path
 port = int(sys.argv[1])
+print("LOCALTEST_RELAY_VERIFYING", flush=True)
 listeners = set()
 for table in (Path("/proc/net/tcp"), Path("/proc/net/tcp6")):
     if not table.exists():
@@ -102,9 +105,9 @@ fn probe_agent() -> ureq::Agent {
 pub struct Tunnel {
     child: Child,
     starting_at: Instant,
-    stdout: Receiver<String>,
-    stderr: Receiver<String>,
+    output: Receiver<String>,
     pub ready: bool,
+    verifying: bool,
     last_error: String,
 }
 
@@ -112,6 +115,15 @@ impl Tunnel {
     pub fn start(host: &str, relay: u16, workspace_port: u16) -> Result<Self, String> {
         let destination =
             crate::ssh::Destination::parse(host).ok_or(crate::ssh::DESTINATION_HELP)?;
+        Self::spawn(Self::command(destination, relay, workspace_port))
+            .map_err(|error| format!("Cannot start OpenSSH: {error}"))
+    }
+
+    fn command(
+        destination: crate::ssh::Destination<'_>,
+        relay: u16,
+        workspace_port: u16,
+    ) -> Command {
         let mut ssh = Command::new(if cfg!(windows) { "ssh.exe" } else { "ssh" });
         ssh.args([
             "-T",
@@ -128,7 +140,7 @@ impl Tunnel {
             "-o",
             "ForwardX11=no",
             "-o",
-            "ConnectTimeout=12",
+            "ConnectTimeout=30",
             "-o",
             "ServerAliveInterval=15",
             "-o",
@@ -137,56 +149,92 @@ impl Tunnel {
         ])
         .arg(format!("127.0.0.1:{workspace_port}:127.0.0.1:{relay}"));
         destination.append_to(&mut ssh);
-        ssh.arg(format!("{CHECK_REMOTE} {workspace_port}"))
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+        ssh.arg(format!("{CHECK_REMOTE} {workspace_port}"));
+        ssh
+    }
+
+    fn spawn(mut ssh: Command) -> io::Result<Self> {
+        // Preserve the order of remote phase markers and SSH error messages.
+        let (reader, writer) = io::pipe()?;
+        ssh.stdin(Stdio::piped())
+            .stdout(writer.try_clone()?)
+            .stderr(writer);
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
             ssh.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
         }
-        let mut child = ssh
-            .spawn()
-            .map_err(|error| format!("Cannot start OpenSSH: {error}"))?;
-        let stdout = read_lines(child.stdout.take().expect("piped stdout"));
-        let stderr = read_lines(child.stderr.take().expect("piped stderr"));
+        let child = ssh.spawn()?;
+        drop(ssh);
         Ok(Self {
             child,
-            stdout,
-            stderr,
+            output: read_lines(reader),
             starting_at: Instant::now(),
             ready: false,
+            verifying: false,
             last_error: String::new(),
         })
     }
 
     pub fn poll(&mut self) -> Result<(), String> {
-        for line in self.stdout.try_iter() {
-            if line == READY {
-                self.ready = true;
-            }
-        }
-        for line in self.stderr.try_iter() {
-            if !line.trim().is_empty() {
-                self.last_error = line;
-            }
+        while let Ok(line) = self.output.try_recv() {
+            self.observe(line);
         }
         match self.child.try_wait() {
             Ok(Some(status)) => {
-                let mut detail = self.stderr.try_iter().last().unwrap_or_else(|| self.last_error.clone());
-                if detail.trim().is_empty() {
-                    detail = format!("SSH connection closed ({status}).");
+                // The reader can still be draining when SSH exits. Do not wait
+                // indefinitely for EOF if an SSH proxy inherited the pipe.
+                let deadline = Instant::now() + Duration::from_millis(100);
+                while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
+                    let Ok(line) = self.output.recv_timeout(remaining) else {
+                        break;
+                    };
+                    self.observe(line);
                 }
-                Err(detail)
+                let detail = if self.last_error.is_empty() {
+                    status.to_string()
+                } else {
+                    std::mem::take(&mut self.last_error)
+                };
+                if self.ready {
+                    Err(format!("SSH tunnel closed: {detail}"))
+                } else if self.verifying {
+                    Err(format!(
+                        "Relay verification failed in the workspace: {detail}"
+                    ))
+                } else if ssh_connection_timed_out(&detail) {
+                    Err(format!(
+                        "SSH connection timed out. Check that Coder can start the workspace in time. OpenSSH: {detail}"
+                    ))
+                } else {
+                    Err(format!("Could not establish the SSH tunnel: {detail}"))
+                }
             }
             Err(error) => Err(format!("Cannot monitor SSH: {error}")),
-            Ok(None) if !self.ready && self.starting_at.elapsed() >= Duration::from_secs(25) => {
-                Err("SSH did not verify the share within 25 seconds. Check the alias and workspace connection.".into())
+            Ok(None) if !self.ready && self.starting_at.elapsed() >= STARTUP_DEADLINE => {
+                if self.verifying {
+                    Err("Relay verification timed out after 45 seconds. Check that the local browser relay is still running.".into())
+                } else {
+                    Err("SSH did not start the workspace relay check within 45 seconds. Check the SSH address and workspace startup.".into())
+                }
             }
             Ok(None) => Ok(()),
         }
     }
+
+    fn observe(&mut self, line: String) {
+        match line.as_str() {
+            VERIFYING => self.verifying = true,
+            READY => self.ready = true,
+            _ if !line.trim().is_empty() => self.last_error = line,
+            _ => {}
+        }
+    }
+}
+
+fn ssh_connection_timed_out(detail: &str) -> bool {
+    let detail = detail.to_ascii_lowercase();
+    detail.contains("timed out") || detail.contains("operation timeout")
 }
 
 impl Drop for Tunnel {
@@ -212,6 +260,87 @@ fn read_lines(pipe: impl Read + Send + 'static) -> Receiver<String> {
 mod tests {
     use super::*;
     use std::{io::Write, net::TcpListener};
+
+    #[test]
+    fn ssh_allows_a_slow_banner_without_weakening_forwarding() {
+        let destination = crate::ssh::Destination::parse("dev.coder").unwrap();
+        let command = Tunnel::command(destination, 8769, 19243);
+        let args: Vec<_> = command.get_args().collect();
+        assert!(args.windows(2).any(|p| p == ["-o", "ConnectTimeout=30"]));
+        assert!(
+            args.windows(2)
+                .any(|p| p == ["-o", "ExitOnForwardFailure=yes"])
+        );
+        assert!(
+            args.windows(2)
+                .any(|p| p == ["-R", "127.0.0.1:19243:127.0.0.1:8769"])
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn slow_start_can_become_ready_and_failures_identify_their_stage() {
+        fn shell(script: &str) -> Tunnel {
+            let mut command = Command::new("/bin/sh");
+            command.args(["-c", script]);
+            Tunnel::spawn(command).unwrap()
+        }
+        fn wait_for(tunnel: &mut Tunnel, ready: bool) -> Result<(), String> {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            loop {
+                tunnel.poll()?;
+                if ready && tunnel.ready {
+                    return Ok(());
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "tunnel did not reach expected state"
+                );
+                thread::sleep(Duration::from_millis(5));
+            }
+        }
+
+        let mut success = shell(
+            "printf '%s\\n' LOCALTEST_RELAY_VERIFYING LOCALTEST_RELAY_READY; exec cat >/dev/null",
+        );
+        success.starting_at -= Duration::from_secs(19);
+        wait_for(&mut success, true).unwrap();
+        let pid = success.child.id();
+        drop(success);
+        assert!(!PathBuf::from(format!("/proc/{pid}")).exists());
+
+        let mut ssh_failure =
+            shell("echo 'Connection timed out during banner exchange' >&2; exit 255");
+        let failure = wait_for(&mut ssh_failure, false).unwrap_err();
+        assert!(failure.starts_with("SSH connection timed out."));
+        assert!(failure.contains("banner exchange"));
+        assert!(ssh_failure.child.try_wait().unwrap().is_some());
+
+        let mut relay_failure = shell(
+            "echo LOCALTEST_RELAY_VERIFYING; echo 'Workspace cannot reach the relay: timed out' >&2; exit 1",
+        );
+        assert!(
+            wait_for(&mut relay_failure, false)
+                .unwrap_err()
+                .starts_with("Relay verification failed in the workspace:")
+        );
+        assert!(relay_failure.child.try_wait().unwrap().is_some());
+
+        let mut stalled = shell("exec cat >/dev/null");
+        stalled.starting_at -= Duration::from_secs(26);
+        assert!(stalled.poll().is_ok());
+        stalled.observe(VERIFYING.into());
+        stalled.starting_at -= Duration::from_secs(19);
+        assert!(
+            stalled
+                .poll()
+                .unwrap_err()
+                .starts_with("Relay verification timed out after 45 seconds.")
+        );
+        let pid = stalled.child.id();
+        drop(stalled);
+        assert!(!PathBuf::from(format!("/proc/{pid}")).exists());
+    }
 
     #[test]
     fn parses_only_discovery_records() {

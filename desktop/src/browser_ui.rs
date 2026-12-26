@@ -238,7 +238,7 @@ impl BrowserShare {
         self.relay_status(ui, p);
         if let Some(ShareError::Connection(error)) = &self.error {
             ui.label(RichText::new(format!("Could not share: {error}")).color(p.danger));
-            ui.weak("Check the SSH address and authentication. If the workspace port is in use, change it in Connection options.");
+            ui.weak("If the workspace port is in use, change it in Connection options.");
         }
         let label = if self.show_options {
             "Hide connection options"
