@@ -49,6 +49,21 @@ Use the printed account as `ACCOUNT` below. Have the administrator install each 
 
 Use a trusted TLS endpoint with hostname verification and a read-only role without write/create, superuser, bypass, or administrative grants. A Dokploy application URL is not the PostgreSQL host. If Coder is not directly reachable, use a separately secured development export rather than opening a production database. Use matching PostgreSQL 14+ server/client majors, install the matching `postgresql-client` package and select `db.bin_dir` when multiple versions are installed. Set `data_dir` to a readable directory on the same filesystem as the local cluster for free-space checks. Use a dedicated loopback PostgreSQL instance and a non-superuser owner with CREATEDB. The administrator must grant that role EXECUTE on `pg_catalog.pg_control_system()` in the maintenance database `postgres`, and verify `SELECT system_identifier FROM pg_control_system()` there before pinning the identifier. Keep application roles separate from database owners. Do not grant the source role any DDL/DML privileges.
 
+**Docker-published PostgreSQL:** keep the client `host` and `port` on the laptop loopback binding. If PostgreSQL sees a different address or port, add an explicit `docker` object inside that local target, for example:
+
+```json
+{
+  "environment":"local", "host":"127.0.0.1", "port":15432,
+  "docker":{"server_address":"172.19.0.3","server_port":5432},
+  "database":"demo_scratch","user":"demo_owner","app_role":"demo_app",
+  "passfile":"local.pgpass","system_identifier":"1234567890123456789"
+}
+```
+
+The administrator must verify the container, volume, loopback-only publication and cluster ID independently. From a trusted TCP session **through the published port** to `postgres`, check `SELECT inet_server_addr(), inet_server_port(), system_identifier FROM pg_control_system();` against that inventory. Pin the exact private bridge IP (RFC 1918 or IPv6 ULA) and port, never a hostname, wildcard or subnet. Keep the published endpoint in the passfile. The controller needs matching native client tools, not Docker socket access. Without `docker`, the server must report the loopback endpoint as before.
+
+If Docker changes the address, stop and reverify before updating the administrator policy. The mapping is part of the backup and rollback identity: do not change it mid-operation. Prefer a stable private address. On upgrade, reinstall the reviewed controller with `scripts/install-data.sh` as above; no change to the Coder broker or application connection string is required. Check `localtest db status demo` before granting transfer permissions.
+
 ```bash
 localtest db status demo
 localtest db pull demo --dry-run

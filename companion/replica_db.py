@@ -92,6 +92,27 @@ def host_name(host):
     require('%' not in host, 'Scoped address not allowed.')
 
 
+# Only a reviewed target policy can opt into a translated server endpoint.
+_DOCKER_NETWORKS = tuple(map(ipaddress.ip_network, ('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', 'fc00::/7')))
+
+
+def _server_endpoint(spec):
+    if 'docker' not in spec:
+        return spec['host'], spec['port']
+    mapping = spec['docker']
+    require(isinstance(mapping, dict) and mapping.keys() == {'server_address', 'server_port'},
+            'Pin both Docker server_address and server_port.')
+    address, port = mapping['server_address'], mapping['server_port']
+    require(type(port) is int and 0 < port <= 65535, 'Invalid Docker server port.')
+    require(isinstance(address, str) and '%' not in address, 'Expected one Docker server address.')
+    try:
+        ip = ipaddress.ip_address(address)
+    except ValueError:
+        raise Failure('db_policy', 'Expected one Docker server IP literal.') from None
+    require(any(ip in network for network in _DOCKER_NETWORKS), 'Use a private Docker bridge address.')
+    return str(ip), port
+
+
 def endpoint(ctx, spec, source):
     host, port = spec.get('host'), spec.get('port')
     host_name(host)
@@ -102,6 +123,7 @@ def endpoint(ctx, spec, source):
            'PGPASSFILE': str(ctx.secret(spec.get('passfile'))), 'PGCONNECT_TIMEOUT': '8',
            'PGGSSENCMODE': 'disable', 'PGCLIENTENCODING': 'UTF8'}
     if source:
+        require('docker' not in spec, 'Docker mappings are only for local targets.')
         env.update(PGSSLMODE='verify-full', PGSSLROOTCERT=str(ctx.secret(spec.get('ca'))),
                    PGSSLMINPROTOCOLVERSION='TLSv1.2')
     else:
@@ -468,8 +490,12 @@ def migrations(pg, env, name, info, config):
     return {'applied': len(applied), 'pending': len(expected) - len(applied)}, '\n'.join(commands)
 
 
-def _target_identity(spec):
-    return fingerprint([spec[k] for k in ('host', 'port', 'database', 'user', 'system_identifier')])
+def _target_identity(spec, server):
+    fields = [spec[k] for k in ('host', 'port', 'database', 'user', 'system_identifier')]
+    # Preserve the original journal and backup namespace for direct connections.
+    if 'docker' in spec:
+        fields.extend(server)
+    return fingerprint(fields)
 
 
 class Target:
@@ -479,14 +505,16 @@ class Target:
         self.ctx, self.pg, self.spec = ctx, pg, spec
         self.env = endpoint(ctx, spec, False)
         self.name = spec['database']
-        self.identity = _target_identity(spec)
+        self.server = _server_endpoint(spec)
+        self.identity = _target_identity(spec, self.server)
         self.folder = ctx.state / 'postgres' / self.identity
         self.journal = self.folder / 'promotion.json'
         self.stage = None
         self.retain = config.get('retain', 3)
         require(type(self.retain) is int and 1 <= self.retain <= 100, 'Invalid backup retention count.')
+        server_address, server_port = self.server
         self.guard = f"""(SELECT system_identifier::text FROM pg_control_system()) = '{spec['system_identifier']}'
-            AND inet_server_addr() = '{spec['host']}'::inet AND inet_server_port() = {spec['port']}
+            AND inet_server_addr() = '{server_address}'::inet AND inet_server_port() = {server_port}
             AND current_user={literal(spec['user'])} AND current_database()='postgres'
             AND EXISTS(SELECT FROM pg_roles WHERE rolname=current_user AND rolcreatedb AND NOT rolsuper
                        AND NOT rolcreaterole AND NOT rolreplication AND NOT rolbypassrls)
@@ -514,7 +542,7 @@ class Target:
             SELECT json_build_array({self.guard}, current_setting('server_version_num')::integer / 10000,
             (SELECT json_object_agg(name,default_version) FROM pg_available_extensions), {lookups})
         """)
-        require(valid and -1 not in oids, 'Wrong local cluster, database owner or role privileges.', 'db_identity')
+        require(valid and -1 not in oids, 'Wrong local cluster, server endpoint, database owner or role privileges.', 'db_identity')
         require(major == self.pg.major, 'Local PostgreSQL server and tool versions must match.', 'db_version')
         self.available = available
         return oids
@@ -532,9 +560,10 @@ class Target:
             # lock or require the original live database for a separate restore.
             origin = self.ctx.target('db', from_target)
             endpoint(self.ctx, origin, False)
-            require(all(origin[k] == self.spec[k] for k in ('host', 'port', 'user', 'system_identifier')),
+            require(all(origin[k] == self.spec[k] for k in ('host', 'port', 'user', 'system_identifier'))
+                    and _server_endpoint(origin) == self.server,
                     'Cross-target restore requires the same local cluster and manager.', 'db_identity')
-            identity = _target_identity(origin)
+            identity = _target_identity(origin, self.server)
         path = self.ctx.state / 'postgres' / identity / (key + '.dump')
         meta = read_json(path.with_suffix('.json'), {})
         require(meta.get('identity') == identity and meta.get('artifact') == key,
