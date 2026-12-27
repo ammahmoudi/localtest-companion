@@ -7,7 +7,7 @@ Manage Localtest projects and temporarily share an existing omp browser relay fr
 Open the latest successful [Desktop build](https://github.com/ammahmoudi/localtest-companion/actions/workflows/desktop.yml?query=branch%3Adesktop%2Fbrowser-sharing). Download the artifact for your operating system:
 
 - **Windows:** extract `localtest-desktop-windows-x86_64-portable` and run `localtest-desktop.exe`. No Rust, Python, WSL, or separate webview is required to open the desktop app.
-- **Ubuntu:** extract `localtest-desktop-linux-x86_64-deb` and run `sudo apt install ./localtest-desktop_0.1.0_amd64.deb`. The package manager handles desktop library dependencies. Or extract the Linux portable download and run `./localtest-desktop` on a desktop that already has those libraries.
+- **Ubuntu:** extract `localtest-desktop-linux-x86_64-deb` and run `sudo apt install ./localtest-desktop_0.2.0_amd64.deb`. The package manager handles desktop library dependencies. Or extract the Linux portable download and run `./localtest-desktop` on a desktop that already has those libraries.
 
 The app opens independently of the project runtime. Browser sharing and SSH-backed operations need an available OpenSSH client and access to your existing workspace. Sharing your own Edge or Chrome also needs an already working omp extension and native relay on the browser host. The app does not silently provision any of these.
 
@@ -50,6 +50,12 @@ Use **Run doctor** to check the selected runtime. Project paths, local mirrors, 
 - **Diagnostics** runs the existing `localtest doctor` check on the machine that hosts your app runtimes.
 
 The desktop app does not copy Coder credentials, install application-specific runtimes, or change existing source-sync policy. Broker setup also installs the [Localtest Companion agent skill](../skills/localtest-companion/SKILL.md) inside Coder. Browse the [project configuration guide](../docs/PROJECTS.md) for running custom stacks and updating an installed companion.
+
+**Upgrading:** the bundled setup preserves existing installations. Follow the
+[0.2 upgrade and replication guide](../docs/REPLICATION.md) to update both CLIs.
+Use **Service health** on a project, **Capabilities** and **Recent jobs** on
+Coder jobs, and **Job progress** in History. Cancellation is a request, not
+rollback. Do not rerun an interrupted write until the outcome is known.
 
 ## SSH destinations
 

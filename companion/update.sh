@@ -10,7 +10,8 @@ prefix=Path(os.environ.get('LOCALTEST_INSTALL_PREFIX', str(Path.home()/'.local')
 target=prefix/'share/localtest'
 if not (target/'localtest.py').exists():
     raise SystemExit('No existing installation found; run install.sh instead.')
-files=('localtest.py','remote.py','bridge_worker.py','README.md','AGENT_GUIDE.md')
+files=('replica_policy.py','replica_cli.py','replica_runtime.py','replica_files.py','replica_db.py','replica_env.py',
+       'replica_storage.py','remote.py','bridge_worker.py','localtest.py','README.md','AGENT_GUIDE.md')
 for name in files:
     if name.endswith('.py'): ast.parse((source/name).read_text())
 for name in files:

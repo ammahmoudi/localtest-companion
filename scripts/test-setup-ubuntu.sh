@@ -10,7 +10,7 @@ export CODER_CONFIG_DIR=$fixture/coder PATH=$fixture/bin:/usr/bin:/bin
 unset CODER_URL CODER_SESSION_TOKEN
 mkdir -p "$HOME" "$fixture/bin" "$fixture/coder" "$fixture/tool/companion" "$fixture/tool/scripts"
 cp "$repo/scripts/setup-ubuntu.sh" "$fixture/tool/scripts/"
-cp "$repo/companion/localtest.py" "$fixture/tool/companion/"
+cp "$repo"/companion/{localtest,replica_cli,replica_policy}.py "$fixture/tool/companion/"
 
 cat > "$fixture/tool/companion/install.py" <<'PY'
 raise SystemExit("unexpected companion installation")

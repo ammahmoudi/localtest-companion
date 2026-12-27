@@ -900,6 +900,15 @@ impl ProjectActions {
             ui.heading("Inspect app");
             ui.horizontal_wrapped(|ui| {
                 if ui
+                    .add_enabled(ready, style::secondary("Service health"))
+                    .clicked()
+                {
+                    request = Some(Request::new(
+                        format!("Service health: {project}"),
+                        ["runtime", "health", project],
+                    ));
+                }
+                if ui
                     .add_enabled(ready, style::secondary("Recent logs"))
                     .clicked()
                 {
@@ -914,6 +923,7 @@ impl ProjectActions {
                         for (label, args) in [
                             ("App status", &["run", project, "status"][..]),
                             ("Sync status", &["sync-status", project][..]),
+                            ("Runtime plan", &["runtime", "plan", project][..]),
                             ("Config path", &["config", project][..]),
                         ] {
                             if ui.add(style::quiet(label)).clicked() {
@@ -1093,6 +1103,9 @@ enum JobsTab {
 #[derive(Clone, Copy)]
 enum JobAction {
     Status,
+    Capabilities,
+    Recent,
+    Progress,
     Run,
     Queue,
     Result,
@@ -1243,11 +1256,28 @@ impl Jobs {
         let project = self.project.line(
             ui,
             "Project name",
-            matches!(self.tried, Some(JobAction::Status)),
+            matches!(
+                self.tried,
+                Some(JobAction::Status | JobAction::Capabilities | JobAction::Recent)
+            ),
             name_error,
         );
         ui.weak("Check which actions the Ubuntu bridge advertises. Run requires an online bridge; Queue can run after reconnection.");
-        primary(ui, ready, "Check bridge status").then_some((JobAction::Status, project))
+        let mut selected = None;
+        ui.horizontal_wrapped(|ui| {
+            if primary(ui, ready, "Check bridge status") {
+                selected = Some(JobAction::Status);
+            }
+            for (label, action) in [
+                ("Capabilities", JobAction::Capabilities),
+                ("Recent jobs", JobAction::Recent),
+            ] {
+                if ui.add_enabled(ready, style::secondary(label)).clicked() {
+                    selected = Some(action);
+                }
+            }
+        });
+        selected.map(|action| (action, project))
     }
 
     fn send_action(
@@ -1311,7 +1341,10 @@ impl Jobs {
         let job = self.job_id.line(
             ui,
             "Job ID",
-            matches!(self.tried, Some(JobAction::Result | JobAction::Cancel)),
+            matches!(
+                self.tried,
+                Some(JobAction::Result | JobAction::Progress | JobAction::Cancel)
+            ),
             |s| {
                 invalid(
                     valid_job_id(s.trim()),
@@ -1325,13 +1358,19 @@ impl Jobs {
                 selected = Some(JobAction::Result);
             }
             if ui
-                .add_enabled(ready, style::destructive("Cancel pending job"))
+                .add_enabled(ready, style::secondary("Job progress"))
+                .clicked()
+            {
+                selected = Some(JobAction::Progress);
+            }
+            if ui
+                .add_enabled(ready, style::destructive("Request cancellation"))
                 .clicked()
             {
                 selected = Some(JobAction::Cancel);
             }
         });
-        ui.weak("Cancellation cannot stop a job that has already started or undo its effects.");
+        ui.weak("Cancellation cannot undo changes. Check the result before retrying an interrupted operation.");
         selected.map(|operation| (operation, job))
     }
 
@@ -1344,10 +1383,16 @@ impl Jobs {
                 format!("Coder bridge status: {project}"),
                 ["status", project],
             ),
-            JobAction::Result => Request::new(format!("Get job result: {job}"), ["result", job]),
-            JobAction::Cancel => {
-                Request::new(format!("Cancel pending job: {job}"), ["cancel", job])
+            JobAction::Capabilities => Request::new(
+                format!("Available actions: {project}"),
+                ["capabilities", project],
+            ),
+            JobAction::Recent => {
+                Request::new(format!("Recent jobs: {project}"), ["history", project])
             }
+            JobAction::Progress => Request::new(format!("Job progress: {job}"), ["logs", job]),
+            JobAction::Result => Request::new(format!("Get job result: {job}"), ["result", job]),
+            JobAction::Cancel => Request::new(format!("Cancel job: {job}"), ["cancel", job]),
             JobAction::Run | JobAction::Queue => {
                 let queued = matches!(operation, JobAction::Queue);
                 let subject = format!("{project}/{action}");
