@@ -53,8 +53,14 @@ def _receive(app, profile, item, part):
     cmd = ['sftp', '-q', '-b', '-', '-oBatchMode=yes', '-oStrictHostKeyChecking=yes',
            '-oConnectTimeout=60', '-oClearAllForwardings=yes', '-oForwardAgent=no',
            '-oServerAliveInterval=15', '-oServerAliveCountMax=3']
+    # Coder-generated SSH profiles may discard known hosts via /dev/null.
+    pins = app.CONFIG / 'files' / (profile['name'] + '.known_hosts')
+    if pins.exists():
+        if pins.is_symlink() or pins.resolve().is_relative_to(Path(profile['local_path']).resolve()):
+            raise Failure('files_policy', 'Keep verified host keys outside the mirror.')
+        cmd.append('-oUserKnownHostsFile="' + str(pins) + '"')
     if port:
-        cmd.extend(['-P', port])
+        cmd.extend(['-P', str(port)])
     cmd.extend(['--', f'{user}@{host}' if user else host])
     for attempt in range(3):
         if part.is_symlink() or (part.exists() and not stat.S_ISREG(part.stat().st_mode)):
