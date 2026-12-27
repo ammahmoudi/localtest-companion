@@ -20,6 +20,12 @@ def write_files(root, files):
         path.write_text(contents, encoding="utf-8")
 
 
+def install_broker(root, files, *options):
+    write_files(root, files)
+    subprocess.run(["bash", root / "scripts/install-broker.sh", *options], check=True,
+                   env=dict(os.environ, LOCALTEST_INSTALL_PREFIX=str(Path.home() / ".local")))
+
+
 def install(kind, files):
     if sys.version_info < (3, 10):
         raise SystemExit("Localtest requires Python 3.10 or later on this host.")
@@ -35,6 +41,11 @@ def install(kind, files):
     if existing := executable(name):
         subprocess.run([existing, check], check=True, stdout=subprocess.DEVNULL)
         print(f"Verified existing {name}: {existing}", flush=True)
+        if kind == "broker":
+            with tempfile.TemporaryDirectory(prefix="localtest-skill-") as stage:
+                skill_files = {path: files[path] for path in
+                               ("scripts/install-broker.sh", "skills/localtest-companion/SKILL.md")}
+                install_broker(Path(stage), skill_files, "--skill-only")
         return
     if kind == "companion":
         with tempfile.TemporaryDirectory(prefix="localtest-install-") as stage:
@@ -43,10 +54,7 @@ def install(kind, files):
             subprocess.run([sys.executable, root / "companion/install.py"], check=True)
     else:
         # The broker wrapper points to this checkout; its files must outlive setup.
-        root = Path.home() / ".local/share/localtest-broker"
-        write_files(root, files)
-        subprocess.run(["bash", root / "scripts/install-broker.sh"], check=True,
-                       env=dict(os.environ, LOCALTEST_INSTALL_PREFIX=str(Path.home() / ".local")))
+        install_broker(Path.home() / ".local/share/localtest-broker", files)
     subprocess.run([Path.home() / ".local/bin" / name, check], check=True, stdout=subprocess.DEVNULL)
     print(f"Installed and verified {name}.", flush=True)
 

@@ -17,6 +17,10 @@ bounds, queue behavior, update preservation, and a real Python broker/worker
 round trip using an SSH transport stub. It uses temporary directories and does
 not start your existing application or systemd services.
 
+For guided setup changes, run `bash scripts/test-setup-ubuntu.sh` on Ubuntu
+and `.\scripts\test-setup-wsl.ps1` in 64-bit Windows PowerShell 5.1. The tests
+use isolated fixtures: they do not install WSL, log in to Coder, or start an app.
+
 The real Mutagen test is opt-in. Install to a temporary prefix, then enable it:
 
 ```bash

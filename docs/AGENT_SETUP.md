@@ -8,12 +8,13 @@ have shell access to the other. Windows setup starts with `docs/WINDOWS.md`.
 Copy this prompt and fill in any details you know:
 
 ```text
-Set up the localtest companion for my project:
-https://github.com/morinorabadi/localtest-companion
+Set up or use Localtest Companion for my project:
+https://github.com/ammahmoudi/localtest-companion/tree/desktop/browser-sharing
 
-Clone or inspect the repository, then read AGENTS.md, README.md,
-companion/AGENT_GUIDE.md, and docs/PROJECTS.md. Carry out the setup steps available
-on this machine; don't stop at writing a plan.
+Prefer the installed skill at ~/.agents/skills/localtest-companion/SKILL.md.
+If it isn't installed, read skills/localtest-companion/SKILL.md from the
+repository, along with AGENTS.md, companion/AGENT_GUIDE.md, and docs/PROJECTS.md.
+Carry out the steps available on this machine; don't stop at writing a plan.
 
 My Coder deployment: [URL, or discover/ask]
 My Coder workspace: [workspace name, or discover/ask]
@@ -30,18 +31,23 @@ Inspect existing profiles
 and runtimes. Keep the tool checkout separate from the app source and use a new
 or empty Ubuntu mirror. Keep secrets and local data outside synced sources.
 
-Install the Coder broker and Ubuntu companion, configure the actual SSH alias,
-register the app with the right startup commands, and enable its independent
-bridge. Register useful health and test actions for this app.
+Install the Coder broker and Ubuntu companion where missing, configure the
+actual SSH alias, and register the app with its documented startup commands.
+Use guided setup on Windows when it applies. Ask before enabling the bridge
+or any data-changing action. For an enabled bridge, use specific named health
+and test actions, not a general shell or SQL action. Treat the runtime database
+as separate from the Coder or production database; work with synthetic data or
+aggregate read-only checks unless a reviewed migration or seed is authorized.
 
 If you cannot reach the other machine, finish what you can here and give me a
 short, exact command block labeled with the machine where I must run it. Let me
 complete interactive authentication; never ask me to paste tokens into chat.
 
-Verify a source edit reaches Ubuntu, the app's HTTP health endpoint succeeds
-there, and the Coder broker receives an actual Ubuntu action result. Use the
-included Python smoke example first if the infrastructure needs diagnosis.
-An active systemd service or successful source sync alone is not sufficient.
+Verify a source edit reaches Ubuntu and the app's HTTP health endpoint succeeds
+there. If the bridge is enabled, verify the broker receives an actual Ubuntu
+action result. Use the included Python smoke example if the infrastructure
+needs diagnosis. An active systemd service or successful sync alone is not
+proof that the app is ready.
 
 Add a pointer to the agent runtime guide in my app's agent instructions. Finish
 with the local URL, profile/config paths, successful checks and their machine,
@@ -57,11 +63,13 @@ The agent should establish all of the following before reporting full setup:
 - The profile records the actual Coder source, unused port, and empty/new mirror.
 - A saved file change propagates from Coder to the Ubuntu mirror.
 - The app starts and an HTTP readiness probe succeeds on Ubuntu.
-- `localtest-remote status NAME` is online and lists the intended actions.
-- A named health/test action completes and returns its actual result to Coder.
-- Future agents can find `companion/AGENT_GUIDE.md` from the app's instructions.
-- On Windows, Ubuntu runs in WSL 2, its systemd user manager works, the bridge
-  returns checks from that distro, and the local URL also opens in Windows.
+- If requested, `localtest-remote status NAME` is online and a named health or
+  test action returns its actual result to Coder. Otherwise state that the
+  bridge was left off.
+- Future agents can find the Localtest Companion skill or
+  `companion/AGENT_GUIDE.md` from the app's instructions.
+- On Windows, Ubuntu runs in WSL 2, its systemd user manager works, and the
+  local URL also opens in Windows.
 
 The included smoke example proves the transport with a small local server.
 Your real application's readiness and test results are separate checks.

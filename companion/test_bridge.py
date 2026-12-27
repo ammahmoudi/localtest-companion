@@ -137,28 +137,68 @@ class Bridge(unittest.TestCase):
             app.bridge_control(self.p, "enable")
             self.assertEqual(app.load("demo")["bridge"], {"enabled": True, "broker": None})
 
-    def test_desktop_setup_installs_a_working_broker_and_preserves_it_on_retry(self):
+    def test_desktop_setup_installs_a_working_broker_and_fills_missing_skill(self):
         repo = Path(__file__).resolve().parents[1]
+        skill_path = "skills/localtest-companion/SKILL.md"
+        source_skill = (repo / skill_path).read_text(encoding="utf-8")
         setup = (repo / "desktop/src/setup.py").read_text()
         payload = json.dumps({path: (repo / path).read_text() for path in
-                              ("scripts/install-broker.sh", "companion/remote.py")})
+                              ("scripts/install-broker.sh", "companion/remote.py")} |
+                             {skill_path: source_skill})
         home = self.root / "coder-home"
         home.mkdir()
         env = dict(os.environ, HOME=str(home), PATH="/usr/bin:/bin",
                    LOCALTEST_REMOTE_STATE=str(self.root / "installed-broker-state"))
+
         def install():
             return subprocess.run([sys.executable, "-c", setup, "broker"], env=env, input=payload,
                                   text=True, capture_output=True, check=True, timeout=5)
 
         self.assertIn("Installed and verified localtest-remote", install().stdout)
         launcher = home / ".local/bin/localtest-remote"
+        broker = home / ".local/share/localtest-broker/companion/remote.py"
+        skill = home / ".agents" / skill_path
+        self.assertEqual(skill.read_text(encoding="utf-8"), source_skill)
         # Run the installed CLI, not just its help output.
         status = subprocess.run([launcher, "status", "demo"], env=env, capture_output=True, text=True, timeout=5)
         self.assertEqual(status.returncode, 1)
         self.assertFalse(json.loads(status.stdout)["online"])
-        installed_at = launcher.stat().st_mtime_ns
+
+        custom_broker = broker.read_bytes() + b"\n# Custom broker code\n"
+        broker.write_bytes(custom_broker)
+        custom_launcher = b"#!/bin/sh\n# Custom launcher\n" + launcher.read_bytes().split(b"\n", 1)[1]
+        launcher.write_bytes(custom_launcher)
+        skill.unlink()  # An existing broker from before the skill was bundled.
         self.assertIn("Verified existing localtest-remote", install().stdout)
-        self.assertEqual(launcher.stat().st_mtime_ns, installed_at)
+        self.assertEqual(launcher.read_bytes(), custom_launcher)
+        self.assertEqual(broker.read_bytes(), custom_broker)
+        self.assertEqual(skill.read_text(encoding="utf-8"), source_skill)
+
+        skill.write_text("custom desktop skill\n", encoding="utf-8")
+        install()
+        self.assertEqual(skill.read_text(encoding="utf-8"), "custom desktop skill\n")
+
+    def test_shell_broker_setup_preserves_custom_skill_and_launcher(self):
+        repo = Path(__file__).resolve().parents[1]
+        home = self.root / "coder-home"
+        prefix = home / "custom-prefix"
+        skill = home / ".agents/skills/localtest-companion/SKILL.md"
+        skill.parent.mkdir(parents=True)
+        skill.write_text("custom shell skill\n", encoding="utf-8")
+        env = dict(os.environ, HOME=str(home), LOCALTEST_INSTALL_PREFIX=str(prefix))
+        command = ["bash", repo / "scripts/install-broker.sh"]
+
+        subprocess.run(command, env=env, capture_output=True, check=True, timeout=5)
+        launcher = prefix / "bin/localtest-remote"
+        subprocess.run([launcher, "--help"], env=env, capture_output=True, check=True, timeout=5)
+        self.assertEqual(skill.read_text(encoding="utf-8"), "custom shell skill\n")
+
+        launcher.write_bytes(b"#!/bin/sh\nexit 42\n")
+        skill.unlink()
+        subprocess.run(command, env=env, capture_output=True, check=True, timeout=5)
+        result = subprocess.run([launcher], env=env, timeout=5)
+        self.assertEqual(result.returncode, 42)
+        self.assertEqual(skill.read_bytes(), (repo / "skills/localtest-companion/SKILL.md").read_bytes())
 
     def test_update_preserves_data_and_installs_runnable_bridge_modules(self):
         prefix = self.root / "installed"

@@ -47,6 +47,31 @@ impl Installed {
 }
 
 #[cfg(windows)]
+pub fn bundled_setup() -> Option<std::path::PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let script = exe.parent()?.join("setup/scripts/setup-wsl.ps1");
+    script.is_file().then_some(script)
+}
+
+#[cfg(windows)]
+pub fn open_guided_setup(script: &std::path::Path, distribution: &str) -> io::Result<()> {
+    use std::os::windows::process::CommandExt;
+
+    let mut command = Command::new("powershell.exe");
+    command
+        .args(["-NoLogo", "-NoProfile", "-NoExit", "-File"])
+        .arg(script);
+    if !distribution.is_empty() {
+        command.args(["-Distribution", distribution]);
+    }
+    let mut child = command.creation_flags(0x0000_0010).spawn()?; // CREATE_NEW_CONSOLE
+    thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
+}
+
+#[cfg(windows)]
 pub fn open_ubuntu_installer() -> io::Result<()> {
     use std::os::windows::process::CommandExt;
     let mut child = Command::new("powershell.exe")

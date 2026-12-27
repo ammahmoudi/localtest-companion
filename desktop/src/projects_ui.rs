@@ -1499,6 +1499,8 @@ struct Diagnostics {
     distro: String,
     installed_wsl: wsl::Installed,
     #[cfg(windows)]
+    wsl_setup_script: Option<std::path::PathBuf>,
+    #[cfg(windows)]
     wsl_install_message: Option<String>,
     remote: Field,
     saved_hosts: Picker,
@@ -1522,6 +1524,8 @@ impl Diagnostics {
             },
             distro,
             installed_wsl: wsl::Installed::default(),
+            #[cfg(windows)]
+            wsl_setup_script: wsl::bundled_setup(),
             #[cfg(windows)]
             wsl_install_message: None,
             remote,
@@ -1744,7 +1748,22 @@ impl Diagnostics {
                 wsl::Installed::Failed(_) => true,
                 _ => false,
             };
-            if missing
+            if let Some(script) = &self.wsl_setup_script {
+                if (missing || (valid && !self.distro.is_empty()))
+                    && ui
+                        .add(style::secondary("Run guided Ubuntu setup"))
+                        .clicked()
+                {
+                    let distribution = if missing { "" } else { &self.distro };
+                    self.wsl_install_message =
+                        Some(match wsl::open_guided_setup(script, distribution) {
+                            Ok(()) => "Follow the PowerShell window to finish setup. Return here and refresh distributions.".into(),
+                            Err(error) => format!("Could not open guided setup: {error}"),
+                        });
+                } else if valid && self.distro.is_empty() {
+                    ui.weak("Choose Ubuntu by name to run guided setup for that distribution.");
+                }
+            } else if missing
                 && ui
                     .add(style::secondary("Start Ubuntu setup in Windows"))
                     .clicked()
@@ -1754,7 +1773,7 @@ impl Diagnostics {
                     Err(error) => format!("Could not open Windows setup: {error}"),
                 });
             }
-            if missing && let Some(message) = &self.wsl_install_message {
+            if let Some(message) = &self.wsl_install_message {
                 ui.label(message);
             }
         }
