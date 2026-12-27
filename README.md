@@ -41,6 +41,15 @@ for project profiles.
 It also lets you temporarily share an omp browser relay with a trusted
 Coder workspace over SSH. Browser sharing does not require a registered project.
 
+## Managed development environments
+
+[Replication, installation and upgrade guide](docs/REPLICATION.md) covers
+PostgreSQL backup and staged restores, approved environment mappings, incremental
+S3-to-MinIO downloads, and service-by-service checks. Data operations require
+separate local administrator setup. A code sync never opts a project into data
+replication. Start with `localtest runtime health NAME` on Ubuntu and
+`localtest-remote capabilities NAME` in Coder.
+
 ## 1. Prepare Coder
 
 Run **inside the Coder workspace**. Clone this tool separately from your app:
@@ -137,8 +146,9 @@ localtest-remote run --timeout 900 myapp test
 ```
 
 The bridge is independent of the app, so logs remain available when startup
-fails. Only `status`, `journal`, and actions registered on Ubuntu are available.
-There is no arbitrary remote-shell action.
+fails. In addition to `status`, `journal` and actions registered on Ubuntu,
+an administrator can grant specific managed data capabilities. There is no
+arbitrary remote-shell or SQL action.
 
 ## Verify the whole path before using your app
 

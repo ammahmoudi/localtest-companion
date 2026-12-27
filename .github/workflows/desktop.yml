@@ -39,7 +39,17 @@ jobs:
           bash -n scripts/setup-ubuntu.sh
           bash -n scripts/install-broker.sh
           bash scripts/test-setup-ubuntu.sh
-          python3 -m unittest discover -s companion -p test_bridge.py -v
+          bash -n scripts/install-data.sh
+          python3 -m unittest discover -s companion -v
+      - name: Check isolated data-account permissions
+        if: runner.os == 'Linux'
+        working-directory: .
+        run: |
+          docker run --rm -e LOCALTEST_EMPTY_TEST_CONTAINER=yes \
+            -v "$GITHUB_WORKSPACE:/work:ro" ubuntu:24.04 bash -ec '
+              apt-get update -qq
+              apt-get install -y --no-install-recommends sudo python3
+              bash /work/scripts/test-data-container.sh'
       - name: Test Windows setup with an isolated WSL fixture
         if: runner.os == 'Windows'
         working-directory: .
@@ -65,8 +75,9 @@ jobs:
           cp -r assets/licenses dist/portable/
           setup=dist/portable/setup
           mkdir -p "$setup"/{scripts,companion,skills/localtest-companion}
-          cp ../scripts/{setup-wsl.ps1,setup-ubuntu.sh,install-broker.sh} "$setup/scripts/"
-          cp ../companion/{install.sh,install.py,localtest.py,bridge_worker.py,remote.py,README.md,AGENT_GUIDE.md} "$setup/companion/"
+          cp ../scripts/{setup-wsl.ps1,setup-ubuntu.sh,install-broker.sh,install-data.sh} "$setup/scripts/"
+          cp ../companion/{install.sh,install.py,update.sh,localtest.py,bridge_worker.py,remote.py,replica_*.py,README.md,AGENT_GUIDE.md} "$setup/companion/"
+          cp ../docs/REPLICATION.md "$setup/"
           cp ../skills/localtest-companion/SKILL.md "$setup/skills/localtest-companion/"
       - uses: actions/upload-artifact@v4
         with:

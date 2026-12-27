@@ -147,6 +147,9 @@ fn no_controls(value: &str) -> bool {
 }
 
 fn run(target: Target, args: &[String]) -> Outcome {
+    let probe_windows = cfg!(windows)
+        && matches!(&target, Target::Wsl(_))
+        && matches!(args, [cmd, op, ..] if cmd == "runtime" && op == "health");
     let (spawned, label, missing_hint) = match target {
         Target::Local => (
             spawn_local(args),
@@ -169,7 +172,39 @@ fn run(target: Target, args: &[String]) -> Outcome {
             "Make the native OpenSSH client available on PATH, or choose another backend.",
         ),
     };
-    collect(spawned, label, missing_hint)
+    let mut outcome = collect(spawned, label, missing_hint);
+    if probe_windows {
+        windows_health(&mut outcome.output);
+    }
+    outcome
+}
+
+// Windows can probe loopback directly even when WSL cannot launch Windows executables.
+fn windows_health(output: &mut String) {
+    use std::net::{Ipv4Addr, SocketAddr, TcpStream};
+    use std::time::Duration;
+
+    let Ok(mut report) = serde_json::from_str::<serde_json::Value>(output) else {
+        return;
+    };
+    let Some(services) = report.get_mut("services").and_then(|v| v.as_object_mut()) else {
+        return;
+    };
+    for service in services.values_mut() {
+        let Some(port) = service["port"].as_u64().and_then(|n| u16::try_from(n).ok()) else {
+            continue;
+        };
+        let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+        let state = match TcpStream::connect_timeout(&addr, Duration::from_secs(1)) {
+            Ok(_) => "open",
+            Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => "closed",
+            Err(_) => "unknown",
+        };
+        service["windows_tcp"] = state.into();
+    }
+    if let Ok(rendered) = serde_json::to_string_pretty(&report) {
+        *output = rendered;
+    }
 }
 
 fn collect(spawned: io::Result<(Child, PipeReader)>, label: &str, missing_hint: &str) -> Outcome {
@@ -312,6 +347,13 @@ fn setup_pair(runtime: Target, coder: &str) -> Outcome {
         serde_json::json!({
             "companion/install.py": include_str!("../../companion/install.py"),
             "companion/localtest.py": include_str!("../../companion/localtest.py"),
+            "companion/replica_cli.py": include_str!("../../companion/replica_cli.py"),
+            "companion/replica_policy.py": include_str!("../../companion/replica_policy.py"),
+            "companion/replica_runtime.py": include_str!("../../companion/replica_runtime.py"),
+            "companion/replica_files.py": include_str!("../../companion/replica_files.py"),
+            "companion/replica_db.py": include_str!("../../companion/replica_db.py"),
+            "companion/replica_env.py": include_str!("../../companion/replica_env.py"),
+            "companion/replica_storage.py": include_str!("../../companion/replica_storage.py"),
             "companion/bridge_worker.py": include_str!("../../companion/bridge_worker.py"),
             "companion/remote.py": include_str!("../../companion/remote.py"),
             "companion/README.md": include_str!("../../companion/README.md"),
@@ -487,6 +529,20 @@ impl Capture {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_loopback_does_not_override_linux_readiness() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let mut report = serde_json::json!({
+            "services": {"app": {"port": port, "ready": false, "windows_tcp": "unknown"}}
+        })
+        .to_string();
+        windows_health(&mut report);
+        let data: serde_json::Value = serde_json::from_str(&report).unwrap();
+        assert_eq!(data["services"]["app"]["windows_tcp"], "open");
+        assert_eq!(data["services"]["app"]["ready"], false);
+    }
 
     #[test]
     fn ssh_quotes_each_argument_as_a_single_posix_word() {

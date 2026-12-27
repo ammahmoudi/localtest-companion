@@ -30,6 +30,15 @@ Requests have bounded execution/output and run serially per project. Connection
 loss during execution produces an unknown outcome and does not trigger automatic
 replay. Inspect state before manually retrying a data-changing action.
 
+Managed data uses an optional, separate per-profile Linux account. Its fixed
+handlers, policy, and provider credentials must not be writable by the app.
+Only the explicitly allowed remote entry point is passwordless; database
+replacement and migration require a separate interactive decision. Never give
+untrusted synced code local admin access, including via Docker or sudo. Restrict
+source roles at the provider, pin the development export and local cluster,
+use encrypted volumes, and inspect any grant change locally. See
+[the replication guide](docs/REPLICATION.md) for installation and recovery.
+
 Mutagen is downloaded from its official GitHub release over HTTPS and checked
 against that release's SHA-256 manifest. Mutagen remains separately licensed;
 see [its source and license](https://github.com/mutagen-io/mutagen).

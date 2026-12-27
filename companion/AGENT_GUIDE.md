@@ -66,8 +66,10 @@ confined installations, read `docs/PROJECTS.md`.
 
 ## Actions and interrupted requests
 
-Only `status`, `journal`, and actions registered with `localtest action` on Ubuntu
-are available. Register a project's health/tests with specific commands and a
+Use `localtest-remote capabilities NAME` to discover advertised actions. In
+addition to `status`, `journal`, and registered actions, managed profiles can
+expose explicit data capabilities. See the [operator guide](../docs/REPLICATION.md).
+Register a project's health/tests with specific commands and a
 working directory inside its mirror. Arguments are positional values, not shell
 source; preserve `"$@"`. App code and registered commands execute with the Ubuntu
 user's permissions, so this is not an untrusted-code execution sandbox.
@@ -79,7 +81,9 @@ the application's state and recorded result; do not replay it automatically.
 Normal `run` rejects offline execution. `queue --expires-in 3600 NAME ACTION`
 explicitly queues a request for the next connection; use it only when requested,
 especially for mutations. `result JOB_ID` retrieves a recorded outcome and
-`cancel JOB_ID` cancels a still-pending request. Completed results expire after
+`cancel JOB_ID` requests cancellation. Check `logs JOB_ID --follow`, `history NAME`
+and `result JOB_ID --json` after reconnect; cancellation cannot undo committed
+work. Completed results expire after
 seven days. Local credentials are not transferred as files, but action output
 and arguments are recorded in Coder: never put secrets there.
 

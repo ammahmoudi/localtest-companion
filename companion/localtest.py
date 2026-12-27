@@ -64,7 +64,14 @@ def project_env(p):
     env["PATH"] = p["path"]
     env["COMPOSE_PROJECT_NAME"] = "localtest-" + p["name"]
     env["PORT"] = str(p["port"])
-    env.update(env_values(Path(p["env_file"])))
+    overrides = Path(p["env_file"])
+    published = Path("/var/lib/localtest-data") / name_ok(p["name"]) / "published/app.env"
+    if published.is_file():
+        env.update(env_values(published))
+    env.update(env_values(overrides))
+    service_override = overrides.with_name("app.env")
+    if service_override.is_file():
+        env.update(env_values(service_override))
     return env
 
 
@@ -456,8 +463,16 @@ def main():
     local_run.add_argument("name")
     local_run.add_argument("task")
     local_run.add_argument("params", nargs=argparse.REMAINDER)
+    import replica_cli
+    replica_cli.register(sub)
     args = parser.parse_args()
-    if args.action == "add":
+    if args.action in ("db", "env", "storage", "files", "runtime", "replicate", "refresh", "approve"):
+        result = replica_cli.dispatch(sys.modules[__name__], args)
+        if result is not None:
+            print(json.dumps(result, indent=2))
+            if result.get("ok") is False:
+                sys.exit(1)
+    elif args.action == "add":
         add(args)
     elif args.action == "doctor":
         for c in ("coder", "ssh", "mutagen", "systemctl", "git", "node", "npm", "pnpm", "docker"):
@@ -491,8 +506,9 @@ def main():
         elif args.action == "action":
             name_ok(args.action_name)
             from bridge_worker import COMMON
-            if args.action_name in COMMON:
-                raise ValueError("Cannot replace a built-in action")
+            from remote import MANAGED_ACTIONS
+            if args.action_name in COMMON or args.action_name in MANAGED_ACTIONS:
+                raise ValueError("Cannot replace a built-in or managed data action")
             root = Path(p["local_path"]).resolve()
             if not (root / args.cwd).resolve().is_relative_to(root):
                 raise ValueError("Action working directory must stay inside the project")

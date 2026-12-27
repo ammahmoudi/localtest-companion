@@ -39,7 +39,9 @@ with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive:
             raise SystemExit("Missing archive member: " + name)
         (binary_dir / name).write_bytes(source.read())
         (binary_dir / name).chmod(0o755 if name == "mutagen" else 0o644)
-for filename in ("localtest.py", "README.md", "AGENT_GUIDE.md", "remote.py", "bridge_worker.py"):
+for filename in ("localtest.py", "README.md", "AGENT_GUIDE.md", "remote.py", "bridge_worker.py",
+                 "replica_cli.py", "replica_policy.py", "replica_runtime.py", "replica_files.py",
+                 "replica_db.py", "replica_env.py", "replica_storage.py"):
     shutil.copyfile(Path(__file__).with_name(filename), base / filename)
 wrapper_dir = args.prefix.expanduser().resolve() / "bin"
 wrapper_dir.mkdir(parents=True, exist_ok=True)

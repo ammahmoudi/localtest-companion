@@ -251,7 +251,7 @@ class Bridge(unittest.TestCase):
                 result = subprocess.run([sys.executable, str(Path(remote.__file__)), "run", "--timeout", "10", "demo", "echo", "hello from cloud"],
                                         env=env, capture_output=True, text=True, timeout=20)
                 self.assertEqual(result.returncode, 0, result.stderr + (self.root / "worker.log").read_text())
-                self.assertEqual(result.stdout, "local-value:hello from cloud\n")
+                self.assertEqual(result.stdout, "[redacted]:hello from cloud\n")
             finally:
                 process.send_signal(signal.SIGTERM)
                 process.wait(timeout=10)
