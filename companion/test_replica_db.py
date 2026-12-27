@@ -264,6 +264,27 @@ class PostgreSQL(unittest.TestCase):
         self.assertEqual(self.admin(self.dst, 'postgres',
             "SELECT count(*) FROM pg_database WHERE datname='copy' OR datname LIKE 'lt_stage_%'"), '0')
 
+    def test_backup_cannot_switch_databases_after_preflight(self):
+        self.ctx.run('pull')
+        self.admin(self.dst, 'postgres', 'CREATE DATABASE unrelated OWNER manager')
+        original = db.Native.dump
+        def redirect(native, env, database, path, *flags):
+            return original(native, env, 'unrelated', path, *flags)
+        with patch.object(db.Native, 'dump', redirect), self.assertRaises(Failure):
+            self.ctx.run('backup')
+        self.assertFalse(list(self.root.glob('postgres/*/*.dump')))
+
+    def test_repin_cannot_hide_unresolved_promotion(self):
+        self.ctx.run('pull')
+        pg = db.Native(self.ctx, self.cfg)
+        direct = db.Target(self.ctx, pg, self.target, self.cfg)
+        db.write_json(direct.journal, {'state': 'promoting', 'new_oid': direct.live + 1,
+                                       'old_oid': direct.live, 'incoming': 'absent', 'previous': 'absent'})
+        self.target['docker'] = dict(server_address='10.1.1.2', server_port=5432)
+        with patch.object(db.Target, 'inventory', return_value=[direct.live, None, None]):
+            with self.assertRaisesRegex(Failure, 'Uncertain cutover'):
+                self.ctx.run('status')
+
     def test_staged_copy_private_backup_replacement_migrations_and_rollback(self):
         run = self.ctx.run
         with patch.object(subprocess, 'Popen', wraps=subprocess.Popen) as calls:
