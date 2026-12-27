@@ -1,4 +1,5 @@
 """PostgreSQL adapter. Only approved native archives and local policy may supply SQL."""
+from contextlib import contextmanager
 import hashlib
 import http.client
 import ipaddress
@@ -8,6 +9,7 @@ from pathlib import Path
 import random
 import re
 import secrets
+import select
 import shutil
 import socket
 import ssl
@@ -92,6 +94,27 @@ def host_name(host):
     require('%' not in host, 'Scoped address not allowed.')
 
 
+# Only a reviewed target policy can opt into a translated server endpoint.
+_DOCKER_NETWORKS = tuple(map(ipaddress.ip_network, ('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', 'fc00::/7')))
+
+
+def _server_endpoint(spec):
+    if 'docker' not in spec:
+        return spec['host'], spec['port']
+    mapping = spec['docker']
+    require(isinstance(mapping, dict) and mapping.keys() == {'server_address', 'server_port'},
+            'Pin both Docker server_address and server_port.')
+    address, port = mapping['server_address'], mapping['server_port']
+    require(type(port) is int and 0 < port <= 65535, 'Invalid Docker server port.')
+    require(isinstance(address, str) and '%' not in address, 'Expected one Docker server address.')
+    try:
+        ip = ipaddress.ip_address(address)
+    except ValueError:
+        raise Failure('db_policy', 'Expected one Docker server IP literal.') from None
+    require(any(ip in network for network in _DOCKER_NETWORKS), 'Use a private Docker bridge address.')
+    return str(ip), port
+
+
 def endpoint(ctx, spec, source):
     host, port = spec.get('host'), spec.get('port')
     host_name(host)
@@ -102,6 +125,7 @@ def endpoint(ctx, spec, source):
            'PGPASSFILE': str(ctx.secret(spec.get('passfile'))), 'PGCONNECT_TIMEOUT': '8',
            'PGGSSENCMODE': 'disable', 'PGCLIENTENCODING': 'UTF8'}
     if source:
+        require('docker' not in spec, 'Docker mappings are only for local targets.')
         env.update(PGSSLMODE='verify-full', PGSSLROOTCERT=str(ctx.secret(spec.get('ca'))),
                    PGSSLMINPROTOCOLVERSION='TLSv1.2')
     else:
@@ -130,7 +154,7 @@ class Native:
         require(len(set(versions)) == 1 and versions[0] >= 14, 'Use matching PostgreSQL 14+ tools.', 'db_version')
         self.major = versions[0]
 
-    def run(self, tool, env, *args, sql='', out=subprocess.PIPE, readonly=True):
+    def _start(self, tool, env, *args, out=subprocess.PIPE, readonly=True):
         self.ctx.check()
         options = '-csearch_path=pg_catalog -cstandard_conforming_strings=on -clock_timeout=5s'
         if readonly:
@@ -138,10 +162,13 @@ class Native:
         clean = dict(env, LC_ALL='C', PATH='/usr/bin:/bin', PGOPTIONS=options, HOME='/nonexistent')
         # Never pass SQL, connection strings or passwords on the command line.
         try:
-            proc = subprocess.Popen([self.directory / tool, *args], env=clean, stdin=subprocess.PIPE,
+            return subprocess.Popen([self.directory / tool, *args], env=clean, stdin=subprocess.PIPE,
                                     stdout=out, stderr=subprocess.PIPE, umask=0o077)
         except OSError:
             raise Failure('db_tools', 'Install the approved PostgreSQL client tools.') from None
+
+    def run(self, tool, env, *args, sql='', out=subprocess.PIPE, readonly=True):
+        proc = self._start(tool, env, *args, out=out, readonly=readonly)
         data = sql.encode()
         try:
             while True:
@@ -170,9 +197,29 @@ class Native:
     def inspect(self, env, database, sql):
         return json.loads(self.sql(env, database, sql))
 
+    @contextmanager
+    def snapshot(self, env, database, marker, guard):
+        # Keep the exporter alive until pg_dump imports its database-local snapshot.
+        proc = self._start('psql', dict(env, PGDATABASE=database, PGAPPNAME=marker),
+                           '-XqAtw', '-v', 'ON_ERROR_STOP=1', '-f', '-')
+        with proc:
+            try:
+                proc.stdin.write(f"""BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
+                    SELECT CASE WHEN {guard} THEN pg_export_snapshot() ELSE 'denied' END;
+                """.encode())
+                proc.stdin.flush()
+                while not select.select([proc.stdout], [], [], .25)[0]:
+                    self.ctx.check()
+                token = proc.stdout.readline(128).strip()
+                require(re.fullmatch(rb'[A-Fa-f0-9]+-[A-Fa-f0-9]+-[0-9]+', token),
+                        'Cannot pin the local database snapshot.', 'db_identity')
+                yield token.decode('ascii')
+            finally:
+                proc.kill()
+
     def dump(self, env, database, path, *flags):
         def transfer(attempt):
-            # A new pg_dump is a new transaction/snapshot, never an offset resume.
+            # Always start a complete dump, never resume at a byte offset.
             self.ctx.progress('db_new_snapshot', attempt=attempt + 1)
             with open(path, 'wb', opener=private_open) as stream:
                 self.run('pg_dump', dict(env, PGDATABASE=database), '-w', '-Fc', '-Z6', '--no-acl',
@@ -479,15 +526,20 @@ class Target:
         self.ctx, self.pg, self.spec = ctx, pg, spec
         self.env = endpoint(ctx, spec, False)
         self.name = spec['database']
-        self.identity = _target_identity(spec)
+        self.server = _server_endpoint(spec)
+        # Re-pinning a container after recreation must not hide an unfinished cutover.
+        stable = _target_identity(spec)
+        self.journal = ctx.state / 'postgres' / stable / 'promotion.json'
+        self.identity = self._archive_identity(stable)
         self.folder = ctx.state / 'postgres' / self.identity
-        self.journal = self.folder / 'promotion.json'
         self.stage = None
         self.retain = config.get('retain', 3)
         require(type(self.retain) is int and 1 <= self.retain <= 100, 'Invalid backup retention count.')
+        server_address, server_port = self.server
+        self.server_guard = f"""inet_server_addr() = '{server_address}'::inet AND inet_server_port() = {server_port}
+            AND current_user={literal(spec['user'])}"""
         self.guard = f"""(SELECT system_identifier::text FROM pg_control_system()) = '{spec['system_identifier']}'
-            AND inet_server_addr() = '{spec['host']}'::inet AND inet_server_port() = {spec['port']}
-            AND current_user={literal(spec['user'])} AND current_database()='postgres'
+            AND {self.server_guard} AND current_database()='postgres'
             AND EXISTS(SELECT FROM pg_roles WHERE rolname=current_user AND rolcreatedb AND NOT rolsuper
                        AND NOT rolcreaterole AND NOT rolreplication AND NOT rolbypassrls)
             AND NOT EXISTS(SELECT FROM pg_roles WHERE pg_has_role(oid,'MEMBER') AND
@@ -503,8 +555,15 @@ class Target:
                 self.record['state'] = 'promoted'
             else:
                 raise Failure('needs_attention', 'Uncertain cutover. Inspect the private promotion journal and database OIDs before proceeding.')
-        self.info = summary(pg, self.env, self.name) if self.live else None
-        require(not self.live or self.live == self.info['oid'], 'Target changed during preflight.', 'db_identity')
+        self.info = self.summary(self.name, self.live) if self.live else None
+
+    def _archive_identity(self, stable):
+        return fingerprint([stable, self.server]) if 'docker' in self.spec else stable
+
+    def summary(self, name, oid):
+        info = summary(self.pg, self.env, name, f", 'server_ok', ({self.server_guard})")
+        require(info.pop('server_ok') and info['oid'] == oid, 'Target changed during preflight.', 'db_identity')
+        return info
 
     def inventory(self):
         names = [self.name, self.record.get('incoming', ''), self.record.get('previous', '')]
@@ -514,7 +573,7 @@ class Target:
             SELECT json_build_array({self.guard}, current_setting('server_version_num')::integer / 10000,
             (SELECT json_object_agg(name,default_version) FROM pg_available_extensions), {lookups})
         """)
-        require(valid and -1 not in oids, 'Wrong local cluster, database owner or role privileges.', 'db_identity')
+        require(valid and -1 not in oids, 'Wrong local cluster, server endpoint, database owner or role privileges.', 'db_identity')
         require(major == self.pg.major, 'Local PostgreSQL server and tool versions must match.', 'db_version')
         self.available = available
         return oids
@@ -532,9 +591,10 @@ class Target:
             # lock or require the original live database for a separate restore.
             origin = self.ctx.target('db', from_target)
             endpoint(self.ctx, origin, False)
-            require(all(origin[k] == self.spec[k] for k in ('host', 'port', 'user', 'system_identifier')),
+            require(all(origin[k] == self.spec[k] for k in ('host', 'port', 'user', 'system_identifier'))
+                    and _server_endpoint(origin) == self.server,
                     'Cross-target restore requires the same local cluster and manager.', 'db_identity')
-            identity = _target_identity(origin)
+            identity = self._archive_identity(_target_identity(origin))
         path = self.ctx.state / 'postgres' / identity / (key + '.dump')
         meta = read_json(path.with_suffix('.json'), {})
         require(meta.get('identity') == identity and meta.get('artifact') == key,
@@ -543,6 +603,19 @@ class Target:
         self.pg.verify(path, meta['sha256'])
         return path, meta
 
+    def dump(self, path, *flags):
+        # The maintenance guard cannot run in an arbitrary app DB. Prove that
+        # its exporter is visible on the pinned cluster before accepting a dump.
+        marker = 'localtest-' + secrets.token_hex(16)
+        with self.pg.snapshot(self.env, self.name, marker, self.server_guard) as token:
+            valid = self.pg.sql(self.env, 'postgres', f"""
+                SELECT ({self.guard}) AND EXISTS (
+                    SELECT FROM pg_stat_activity WHERE application_name={literal(marker)}
+                    AND usename=current_user AND datid={self.live} AND datname={literal(self.name)});
+            """)
+            require(valid == 't', 'Local backup target changed.', 'db_identity')
+            return self.pg.dump(self.env, self.name, path, '--snapshot=' + token, *flags)
+
     def backup(self):
         self.compatible(self.info)
         key = self.ctx.operation_id
@@ -550,7 +623,7 @@ class Target:
         require(not path.exists(), 'This operation already created an archive.', 'needs_attention')
         self.ctx.progress('db_backup')
         try:
-            digest = self.pg.dump(self.env, self.name, path)
+            digest = self.dump(path)
             self.pg.verify(path, digest)
             write_json(path.with_suffix('.json'), dict(self.info, artifact=key, sha256=digest, identity=self.identity))
         except BaseException:
@@ -692,7 +765,7 @@ def stage_restore(ctx, target, path, mode, filters, migration_sql):
     if mode == 'data':
         schema = target.folder / 'schema.tmp'
         try:
-            digest = pg.dump(env, target.name, schema, '--schema-only')
+            digest = target.dump(schema, '--schema-only')
             pg.verify(schema, digest)
             pg.restore(env, name, schema, '--section=pre-data')
             pg.restore(env, name, path)
@@ -710,8 +783,7 @@ def stage_restore(ctx, target, path, mode, filters, migration_sql):
     if migration_sql:
         ctx.progress('db_migrations')
         pg.sql(env, name, f'BEGIN;\n{migration_sql}\nCOMMIT;', write=True)
-    info = summary(pg, env, name)
-    require(target.stage == (name, info['oid']), 'Stage changed during restore.', 'db_identity')
+    info = target.summary(*target.stage)
     require(mode == 'local' or not info['control'], 'Source uses a reserved schema.')
     if 'app_role' in target.spec:
         role = ident(target.spec['app_role'])

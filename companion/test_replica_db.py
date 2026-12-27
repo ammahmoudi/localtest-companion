@@ -73,6 +73,33 @@ class Safety(unittest.TestCase):
         with self.assertRaisesRegex(Failure, 'development'):
             db.plan_pull(ctx, None, None, {}, Namespace(source=None))
 
+    def test_docker_mapping_never_changes_client_destination(self):
+        ctx = Local(Path('.'))
+        target = dict(host='127.0.0.1', port=15432, database='copy', user='owner',
+                      passfile='secret', system_identifier='234')
+        self.assertEqual(db._server_endpoint(target), ('127.0.0.1', 15432))
+        for address in ('172.19.0.3', 'fd12::2'):
+            mapped = dict(target, docker=dict(server_address=address, server_port=5432))
+            env = db.endpoint(ctx, mapped, False)
+            self.assertEqual((env['PGHOST'], env['PGHOSTADDR'], env['PGPORT']), ('127.0.0.1', '127.0.0.1', '15432'))
+            self.assertEqual(db._server_endpoint(mapped), (address, 5432))
+            with self.assertRaisesRegex(Failure, 'loopback'):
+                db.endpoint(ctx, dict(mapped, host=address), False)
+            with self.assertRaisesRegex(Failure, 'local targets'):
+                db.endpoint(ctx, mapped, True)
+
+    def test_invalid_docker_mapping_never_falls_back_to_direct(self):
+        valid = dict(server_address='192.168.25.4', server_port=5432)
+        invalid = [None, False, {}, {'server_port': 5432}, {'server_address': '10.0.0.2'},
+                   dict(valid, unexpected=True)]
+        invalid += [dict(valid, server_port=value) for value in (0, 65536, True, '5432', 5432.5)]
+        invalid += [dict(valid, server_address=value) for value in (
+            'db', '10.0.0.0/8', '172.32.0.1', '127.0.0.1', '0.0.0.0', '::1', 'fd00::1%eth0',
+            '169.254.0.1', '8.8.8.8', "10.0.0.2' OR true --", 42)]
+        for mapping in invalid:
+            with self.subTest(mapping=mapping), self.assertRaises(Failure):
+                db._server_endpoint(dict(host='127.0.0.1', port=15432, docker=mapping))
+
     def test_no_retry_of_policy_and_cancelled_backoff(self):
         ctx = Local(Path('.'))
         calls = []
@@ -230,6 +257,34 @@ class PostgreSQL(unittest.TestCase):
         return subprocess.check_output([self.bin / 'psql', '-XqAtw', '-v', 'ON_ERROR_STOP=1', '-U', 'test_admin',
                                         '-h', self.root, '-p', str(port), '-d', name], text=True, input=sql, env=self.env).strip()
 
+    def test_correct_cluster_at_unapproved_server_address_is_rejected(self):
+        self.target['docker'] = dict(server_address='172.18.0.3', server_port=self.dst)
+        with self.assertRaisesRegex(Failure, 'server endpoint'):
+            self.ctx.run('pull')
+        self.assertEqual(self.admin(self.dst, 'postgres',
+            "SELECT count(*) FROM pg_database WHERE datname='copy' OR datname LIKE 'lt_stage_%'"), '0')
+
+    def test_backup_cannot_switch_databases_after_preflight(self):
+        self.ctx.run('pull')
+        self.admin(self.dst, 'postgres', 'CREATE DATABASE unrelated OWNER manager')
+        original = db.Native.dump
+        def redirect(native, env, database, path, *flags):
+            return original(native, env, 'unrelated', path, *flags)
+        with patch.object(db.Native, 'dump', redirect), self.assertRaises(Failure):
+            self.ctx.run('backup')
+        self.assertFalse(list(self.root.glob('postgres/*/*.dump')))
+
+    def test_repin_cannot_hide_unresolved_promotion(self):
+        self.ctx.run('pull')
+        pg = db.Native(self.ctx, self.cfg)
+        direct = db.Target(self.ctx, pg, self.target, self.cfg)
+        db.write_json(direct.journal, {'state': 'promoting', 'new_oid': direct.live + 1,
+                                       'old_oid': direct.live, 'incoming': 'absent', 'previous': 'absent'})
+        self.target['docker'] = dict(server_address='10.1.1.2', server_port=5432)
+        with patch.object(db.Target, 'inventory', return_value=[direct.live, None, None]):
+            with self.assertRaisesRegex(Failure, 'Uncertain cutover'):
+                self.ctx.run('status')
+
     def test_staged_copy_private_backup_replacement_migrations_and_rollback(self):
         run = self.ctx.run
         with patch.object(subprocess, 'Popen', wraps=subprocess.Popen) as calls:
@@ -253,6 +308,9 @@ class PostgreSQL(unittest.TestCase):
             run('restore', artifact=artifact, target='second', from_target=None)
         with self.assertRaisesRegex(Failure, 'same local cluster'):
             run('restore', artifact=artifact, target='second', from_target='other')
+        self.cfg['targets']['mapped'] = dict(self.target, docker=dict(server_address='10.1.0.2', server_port=5432))
+        with self.assertRaisesRegex(Failure, 'same local cluster'):
+            run('restore', artifact=artifact, target='second', from_target='mapped')
         self.assertTrue(run('restore', artifact=artifact, target='second', from_target='local')['promoted'])
         self.assertEqual(self.admin(self.dst, 'second', 'SELECT count(*) FROM billing'), '0')
         self.assertEqual(self.admin(self.dst, 'copy', 'SELECT id FROM billing'), '33')
