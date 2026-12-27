@@ -45,12 +45,12 @@ class RemoteJobs(unittest.TestCase):
         self.assertEqual(result.returncode, code, result.stderr + result.stdout)
         return json.loads(result.stdout)
 
-    def connect(self, upgraded=True):
+    def connect(self, upgraded=True, actions=None):
         self.process = subprocess.Popen([sys.executable, remote.__file__, "serve", "demo"], env=self.env,
                                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         peer = remote.Peer(self.process.stdout, self.process.stdin)
         peer.send({"type": "hello", "project": "demo", "protocol": 2 if upgraded else 1,
-                   "actions": ["test", "db-pull"], "managed_actions": self.grants})
+                   "actions": actions or ["test", "db-pull"], "managed_actions": self.grants})
         if upgraded:
             self.assertEqual(peer.receive(5)["type"], "welcome")
             self.journal.reconcile(peer)
@@ -182,6 +182,20 @@ print(json.dumps(dict(type='result',ok=True,code='ok',data=dict(rows=7,records=[
             self.db.execute("UPDATE jobs SET created=0 WHERE id=?", (expired,))
         replay = self.cli("queue", "--json", "--job-id", expired, "--timeout", "20", "demo", "test", code=1)
         self.assertEqual(replay["code"], "result_expired")
+
+    def test_existing_prefixed_diagnostic_survives_upgrade_without_data_grants(self):
+        self.profile["actions"]["db-target"] = {"command": "printf ready"}
+        self.grants.clear()
+        peer = self.connect(actions=worker.runtime_actions(self.profile))
+        status = self.cli("capabilities", "demo")
+        self.assertIn("db-target", status["actions"])
+        self.assertNotIn("db-pull", status["actions"])
+        self.assertEqual(status["managed_actions"], [])
+        job_id = remote.submit(self.db, "demo", "db-target", [], 10)
+        peer.send({"type": "pong"})
+        job = peer.receive(5)
+        self.assertEqual(job["id"], job_id)
+        self.assertFalse(job["managed"])
 
     def test_managed_grant_never_downgrades_to_registered_command(self):
         self.connect()

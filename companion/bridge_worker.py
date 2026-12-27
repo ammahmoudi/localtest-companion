@@ -13,7 +13,7 @@ import subprocess
 import sys
 import time
 
-from remote import (MANAGED_PREFIXES, MAX_OUTPUT, PROTOCOL, RETENTION, SENSITIVE, UNKNOWN, Peer,
+from remote import (MANAGED_ACTIONS, MAX_OUTPUT, PROTOCOL, RETENTION, SENSITIVE, UNKNOWN, Peer,
                     aggregates, identifier, redact, request_digest, valid_id, valid_name)
 from replica_policy import managed_actions, managed_argv, read_json, write_json
 
@@ -21,7 +21,7 @@ COMMON = ("status", "journal")
 
 
 def runtime_actions(p):
-    return sorted(set(COMMON).union(a for a in p.get("actions", {}) if not a.startswith(MANAGED_PREFIXES)))
+    return sorted(set(COMMON).union(p.get("actions", {})) - MANAGED_ACTIONS)
 
 
 def capabilities(p):
@@ -200,7 +200,7 @@ def perform(job, p, app, beat, *, stream=False):
         return value
 
     if job.get("managed"):
-        if params or not action.startswith(MANAGED_PREFIXES) or action not in managed_actions(p["name"]):
+        if params or action not in MANAGED_ACTIONS or action not in managed_actions(p["name"]):
             raise ValueError("Managed action is not enabled or received arguments")
         argv = managed_argv(p["name"], action, valid_id(job["id"]))
         return execute(argv, Path("/"), {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"}, remaining(), beat, managed=True)
@@ -272,7 +272,7 @@ def run_job(peer, job, project, app, journal, upgraded, contact):
     job_id = valid_id(job["id"])
     action = valid_name(job["action"])
     managed = upgraded and job.get("managed") is True
-    if managed != action.startswith(MANAGED_PREFIXES) or (managed and job["args"]):
+    if managed != (action in MANAGED_ACTIONS) or (managed and job["args"]):
         raise ValueError("Invalid managed request")
     job["managed"] = managed
     digest = request_digest(project, action, job["args"], job["timeout"], managed)

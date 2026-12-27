@@ -506,8 +506,8 @@ def main():
         elif args.action == "action":
             name_ok(args.action_name)
             from bridge_worker import COMMON
-            from remote import MANAGED_PREFIXES
-            if args.action_name in COMMON or args.action_name.startswith(MANAGED_PREFIXES):
+            from remote import MANAGED_ACTIONS
+            if args.action_name in COMMON or args.action_name in MANAGED_ACTIONS:
                 raise ValueError("Cannot replace a built-in or managed data action")
             root = Path(p["local_path"]).resolve()
             if not (root / args.cwd).resolve().is_relative_to(root):

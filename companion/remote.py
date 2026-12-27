@@ -17,7 +17,8 @@ STORE = Path(os.environ.get("LOCALTEST_REMOTE_STATE", "~/.local/state/localtest-
 MAX_OUTPUT = 128 * 1024
 PROTOCOL = 2
 RETENTION = 7 * 86400
-MANAGED_PREFIXES = ("db-", "env-", "storage-")
+MANAGED_ACTIONS = frozenset({"db-status", "db-backup", "db-pull", "db-migrate", "db-migration-status",
+                             "env-validate", "env-pull", "storage-sync", "storage-status"})
 TERMINAL = ("done", "cancelled", "needs_attention")
 UNKNOWN = {"exit_code": 255, "code": "needs_attention",
            "output": "Outcome is unknown. Job was not replayed. Check local state and this job's recorded result before taking further action."}
@@ -152,13 +153,13 @@ def worker_status(db, project):
                   last_contact=row["heartbeat"], last_seen_seconds_ago=round(age, 1))
     if not status["online"] or status["protocol"] != PROTOCOL:
         status["managed_actions"] = []
-        status["actions"] = [a for a in status["actions"] if not a.startswith(MANAGED_PREFIXES)]
+        status["actions"] = [a for a in status["actions"] if a not in MANAGED_ACTIONS]
     return status
 
 
 def submit(db, project, action, args, timeout, allow_offline=False, ttl=None, job_id=None):
     valid_name(project)
-    managed = valid_name(action).startswith(MANAGED_PREFIXES)
+    managed = valid_name(action) in MANAGED_ACTIONS
     if managed and args:
         raise RequestError("invalid_arguments", "Managed actions take no arguments")
     if not 1 <= timeout <= 1800:
@@ -209,7 +210,7 @@ def complete(db, job_id, result, *, interrupted=False):
         code = identifier(result.get("code"), "ok" if exit_code == 0 else "action_failed")
         output = str(result.get("output", ""))
         data = {}
-        if row["action"].startswith(MANAGED_PREFIXES):
+        if row["action"] in MANAGED_ACTIONS:
             data = aggregates(result.get("data"))
             output = json.dumps({"code": code, "data": data})
         else:
@@ -286,8 +287,8 @@ def serve(project):
         managed = hello.get("managed_actions", []) if protocol == PROTOCOL else []
         if not isinstance(runtime, list) or not isinstance(managed, list):
             raise ValueError("Worker did not advertise its actions")
-        actions = {a for a in runtime if not valid_name(a).startswith(MANAGED_PREFIXES)}
-        grants = {a for a in managed if valid_name(a).startswith(MANAGED_PREFIXES)}
+        actions = {a for a in runtime if valid_name(a) not in MANAGED_ACTIONS}
+        grants = {a for a in managed if valid_name(a) in MANAGED_ACTIONS}
         details = json.dumps({"host": hello.get("host"), "local_path": hello.get("local_path"),
                               "actions": sorted(actions | grants), "managed_actions": sorted(grants), "protocol": protocol})
 
@@ -310,7 +311,7 @@ def serve(project):
                 if pong.get("type") != "pong":
                     raise ValueError("Unexpected keepalive response")
                 if protocol == PROTOCOL and "managed_actions" in pong:
-                    grants = {a for a in pong["managed_actions"] if valid_name(a).startswith(MANAGED_PREFIXES)}
+                    grants = {a for a in pong["managed_actions"] if valid_name(a) in MANAGED_ACTIONS}
                     details = json.dumps({**json.loads(details), "actions": sorted(actions | grants),
                                           "managed_actions": sorted(grants)})
                 heartbeat()
@@ -397,7 +398,7 @@ def logs(db, job_id, follow):
             sent += len(record.get("log", ""))
             print(json.dumps({"version": PROTOCOL, "job_id": job_id, "seq": seq, "at": at, **record}), flush=True)
             cursor = seq
-        if row["status"] in TERMINAL and row["result"] and not row["action"].startswith(MANAGED_PREFIXES):
+        if row["status"] in TERMINAL and row["result"] and row["action"] not in MANAGED_ACTIONS:
             result = json.loads(row["result"])
             tail = result["output"][0 if result["truncated"] else sent:]
             if tail:

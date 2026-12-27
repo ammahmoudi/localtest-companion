@@ -32,7 +32,7 @@ config = json.loads(policy.read_text())
 allowed = {f'{kind}-{action}' for kind, commands in rp.OPERATIONS.items() for action in commands} | {'storage-sync'}
 grants = set(config.get('allow', []))
 remote = set(config.get('remote', []))
-if not grants or not grants <= allowed or not remote <= grants & rp.REMOTE:
+if not grants or not grants <= allowed or not remote <= grants & rp.MANAGED_ACTIONS:
     sys.exit('Check allow and remote: remote must be a subset of explicitly allowed managed operations.')
 scopes = []
 for kind in rp.OPERATIONS:
@@ -63,7 +63,7 @@ install -d -o root -g root -m 0755 "$etc" "$base"
 install -d -o root -g "$controller" -m 0750 "$etc/credentials"
 install -d -o "$controller" -g "$controller" -m 0700 "$base/state"
 install -d -o "$controller" -g "$(id -gn "$runtime")" -m 2750 "$base/published"
-for file in replica_{policy,db,env,storage}.py; do
+for file in remote.py replica_{policy,db,env,storage}.py; do
     install -o root -g root -m 0644 "$src/$file" "$lib/$file"
 done
 for entry in run local approve; do

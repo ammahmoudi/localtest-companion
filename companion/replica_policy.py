@@ -13,6 +13,8 @@ import sys
 import tempfile
 import time
 
+from remote import MANAGED_ACTIONS
+
 LIB = Path('/usr/local/lib/localtest-data')
 ETC = Path('/etc/localtest-data')
 VAR = Path('/var/lib/localtest-data')
@@ -21,8 +23,6 @@ OPERATIONS = {
     'env': ('sources', 'pull', 'diff', 'validate'),
     'storage': ('status', 'pull', 'fetch'),
 }
-REMOTE = {'db-status', 'db-backup', 'db-pull', 'db-migrate', 'db-migration-status',
-          'env-validate', 'env-pull', 'storage-sync', 'storage-status'}
 OPTIONS = dict(source=None, target=None, mode='full', table=[], artifact=None, from_target=None,
                replace=False, resume=False, dry_run=False, service=None, prefix=None, key=None)
 NAME = re.compile(r'[a-z][a-z0-9-]{0,39}')
@@ -80,7 +80,7 @@ def public_policy(name):
 
 
 def managed_actions(project):
-    return sorted(REMOTE.intersection(public_policy(project).get('remote', [])))
+    return sorted(MANAGED_ACTIONS.intersection(public_policy(project).get('remote', [])))
 
 
 def key_hints(project):
@@ -145,7 +145,7 @@ class Context:
         if self.action not in OPERATIONS.get(self.kind, ()):
             raise Failure('unknown_operation', 'Unknown data operation.')
         if self.remote:
-            if self.operation not in REMOTE or self.operation not in self.config.get('remote', []):
+            if self.operation not in MANAGED_ACTIONS or self.operation not in self.config.get('remote', []):
                 raise Failure('not_allowed', 'This operation is not enabled for Coder.')
             opts = {'resume': True, 'replace': self.kind == 'db' and
                     (self.action == 'migrate' or (self.action == 'pull' and self.config['db'].get('replace') is True))}
