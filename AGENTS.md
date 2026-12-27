@@ -29,9 +29,11 @@ For a new user, follow `docs/AGENT_SETUP.md`; for implementation changes, read
   means the Ubuntu bridge must be enabled/fixed; do not substitute a Coder app.
 - Verify sync, local HTTP readiness, and an actual bridge action result. Report
   what ran on each machine. Do not claim complete setup without that evidence.
-- Add a reference to `companion/AGENT_GUIDE.md` (the actual absolute checkout path
-  or this repo URL) in the user's app agent instructions so later sessions use
-  the same workflow. Keep the guide free of secrets.
+- Use `skills/localtest-companion/SKILL.md` for day-to-day project, service, and
+  database work. The Coder broker installer also installs it under
+  `~/.agents/skills/` for agents that discover skills there. Add a reference to
+  the skill or `companion/AGENT_GUIDE.md` in the app's agent instructions.
+  Do not put workspace credentials or local environment values in those files.
 
 ## Change the implementation
 

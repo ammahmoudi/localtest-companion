@@ -4,18 +4,19 @@ Edit in a Coder workspace. Run the app locally on Ubuntu, including Ubuntu in
 WSL 2 on Windows. Let your coding agent check its logs, health, and tests through
 an outbound command bridge.
 
-**Using Windows?** Start with the [Windows / WSL 2 guide](docs/WINDOWS.md), then
-run the Ubuntu commands below inside that WSL distribution. The companion uses
-Linux systemd services; it does not install as a native Windows service.
+**Using Windows?** Start with [guided Windows setup](docs/WINDOWS.md#guided-setup).
+The project runtime uses Linux systemd inside WSL 2, not a native Windows
+service. Browser sharing is independent and does not require WSL.
 
 Localtest uses Mutagen for one-way source sync and systemd user services to
 supervise each local app. It supports Node/Next/Vite projects automatically and
 other stacks through explicit setup/start/stop commands. No commits, public
 Ubuntu address, or inbound port forwarding are needed for the workflow.
 
-**Setting up with an agent?** Give it [this setup prompt](docs/AGENT_SETUP.md).
-The repository's [AGENTS.md](AGENTS.md) explains how to complete and verify setup
-without confusing Coder's localhost with Ubuntu's.
+**Working with a coding agent?** Give it [this setup prompt](docs/AGENT_SETUP.md).
+The [Localtest Companion skill](skills/localtest-companion/SKILL.md) explains how
+to manage projects, inspect local services and databases, and tell Coder's
+localhost apart from Ubuntu's.
 
 ## What runs where
 
@@ -45,7 +46,7 @@ Coder workspace over SSH. Browser sharing does not require a registered project.
 Run **inside the Coder workspace**. Clone this tool separately from your app:
 
 ```bash
-git clone https://github.com/morinorabadi/localtest-companion.git /home/coder/localtest-companion
+git clone --branch desktop/browser-sharing https://github.com/ammahmoudi/localtest-companion.git /home/coder/localtest-companion
 cd /home/coder/localtest-companion
 bash scripts/install-broker.sh
 export PATH="$HOME/.local/bin:$PATH"
@@ -53,7 +54,9 @@ python3 -m unittest discover -s companion -v
 ```
 
 The broker needs Python 3.10+ on Linux. It starts on demand through SSH; it does
-not open a network listener. Keep this checkout at its installed path.
+not open a network listener. Keep this checkout at its installed path. Setup also
+installs the agent skill at `~/.agents/skills/localtest-companion/SKILL.md`.
+Start a new agent session if your client discovers skills only at startup.
 
 ## 2. Prepare Ubuntu
 
@@ -70,7 +73,7 @@ Run **on Ubuntu**:
 ```bash
 sudo apt update
 sudo apt install -y python3 git openssh-client
-git clone https://github.com/morinorabadi/localtest-companion.git ~/src/localtest-companion
+git clone --branch desktop/browser-sharing https://github.com/ammahmoudi/localtest-companion.git ~/src/localtest-companion
 cd ~/src/localtest-companion
 bash companion/install.sh
 export PATH="$HOME/.local/bin:$PATH"

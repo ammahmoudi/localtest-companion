@@ -11,6 +11,8 @@ Open the latest successful [Desktop build](https://github.com/ammahmoudi/localte
 
 The app opens independently of the project runtime. Browser sharing and SSH-backed operations need an available OpenSSH client and access to your existing workspace. Sharing your own Edge or Chrome also needs an already working omp extension and native relay on the browser host. The app does not silently provision any of these.
 
+The portable downloads include a `setup/` folder. For a Windows project runtime, run `.\setup\scripts\setup-wsl.ps1` in PowerShell, or follow [guided Windows setup](../docs/WINDOWS.md#guided-setup) to also configure Coder SSH and register a project. A Windows approval, restart, or first Ubuntu sign-in may still be required.
+
 ## Build from source
 
 - **Windows:** use a native PowerShell shell, not WSL. Install Rust with rustup and the MSVC C++ build tools. The app uses your Windows home and SSH config for SSH operations, not WSL's.
@@ -37,7 +39,7 @@ Choose a runtime directly on **Projects**, or change it in **Settings**:
 
 Enter your workspace SSH address on **Connect**, then choose a runtime in **Projects** or **Settings** and select **Set up Projects & Jobs**. This installs the bundled companion and the Coder broker for your user, verifies both, and applies the runtime. It keeps existing installations and never starts a project or enables its bridge. Python 3.10+ and working SSH authentication are required; the project runtime also needs a working systemd user session, Git, and access to download Mutagen. Set up your Linux runtime’s own Coder SSH access before starting a mirror.
 
-If Windows has no WSL distribution, **Start Ubuntu setup in Windows** opens the Windows installer command. Finish any approval, restart, and first login in Windows, then refresh distributions. To avoid WSL, choose **Remote Linux via SSH**; your app runs on the Linux host, not Windows.
+In the Windows portable build, **Run guided Ubuntu setup** opens the bundled setup in a PowerShell window. If Ubuntu is already installed, select it by name first. Finish any approval, restart, or first login in Windows, then refresh distributions. A source build without the setup bundle still offers **Start Ubuntu setup in Windows** when no distribution is available. To avoid WSL, choose **Remote Linux via SSH**; your app runs on the Linux host, not Windows.
 
 After setup, register your project and enable its bridge only if you want to run its registered actions from Coder. The installed broker is found automatically when you leave **Broker path in Coder** blank. An older Linux companion may still require an explicit broker path.
 
@@ -47,7 +49,7 @@ Use **Run doctor** to check the selected runtime. Project paths, local mirrors, 
 - **Coder jobs** uses your desktop’s OpenSSH client to run the existing Coder broker CLI. Install the broker separately using the [Coder setup guide](../README.md#1-prepare-coder). You can inspect bridge status, run or queue a registered action with literal arguments, and fetch or cancel a queued request by its job ID. A lost connection does not automatically replay a command.
 - **Diagnostics** runs the existing `localtest doctor` check on the machine that hosts your app runtimes.
 
-The desktop app does not set up Coder credentials, install runtimes, or change existing source-sync policy. Browse the [project configuration guide](../docs/PROJECTS.md) for running custom stacks and updating an installed companion.
+The desktop app does not copy Coder credentials, install application-specific runtimes, or change existing source-sync policy. Broker setup also installs the [Localtest Companion agent skill](../skills/localtest-companion/SKILL.md) inside Coder. Browse the [project configuration guide](../docs/PROJECTS.md) for running custom stacks and updating an installed companion.
 
 ## SSH destinations
 

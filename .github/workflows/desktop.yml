@@ -2,9 +2,9 @@ name: Desktop
 
 on:
   push:
-    paths: ['desktop/**', '.github/workflows/desktop.yml']
+    paths: ['desktop/**', 'companion/**', 'scripts/**', 'skills/**', '.github/workflows/desktop.yml']
   pull_request:
-    paths: ['desktop/**', '.github/workflows/desktop.yml']
+    paths: ['desktop/**', 'companion/**', 'scripts/**', 'skills/**', '.github/workflows/desktop.yml']
   workflow_dispatch:
 
 permissions:
@@ -32,6 +32,19 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y pkg-config libgl1-mesa-dev libxkbcommon-dev libxkbcommon-x11-0 libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev
+      - name: Check setup scripts and broker installer
+        if: runner.os == 'Linux'
+        working-directory: .
+        run: |
+          bash -n scripts/setup-ubuntu.sh
+          bash -n scripts/install-broker.sh
+          bash scripts/test-setup-ubuntu.sh
+          python3 -m unittest discover -s companion -p test_bridge.py -v
+      - name: Test Windows setup with an isolated WSL fixture
+        if: runner.os == 'Windows'
+        working-directory: .
+        shell: powershell
+        run: .\scripts\test-setup-wsl.ps1
       - run: rustup default stable
       - run: cargo fmt --check
       - run: cargo test --locked
@@ -50,6 +63,11 @@ jobs:
           cp "target/release/${{ matrix.binary }}" README.md ../LICENSE dist/portable/
           cp assets/fluent/LICENSE dist/portable/FLUENT-ICONS-LICENSE
           cp -r assets/licenses dist/portable/
+          setup=dist/portable/setup
+          mkdir -p "$setup"/{scripts,companion,skills/localtest-companion}
+          cp ../scripts/{setup-wsl.ps1,setup-ubuntu.sh,install-broker.sh} "$setup/scripts/"
+          cp ../companion/{install.sh,install.py,localtest.py,bridge_worker.py,remote.py,README.md,AGENT_GUIDE.md} "$setup/companion/"
+          cp ../skills/localtest-companion/SKILL.md "$setup/skills/localtest-companion/"
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact }}-portable

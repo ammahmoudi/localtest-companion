@@ -331,6 +331,7 @@ fn setup_pair(runtime: Target, coder: &str) -> Outcome {
         serde_json::json!({
             "scripts/install-broker.sh": include_str!("../../scripts/install-broker.sh"),
             "companion/remote.py": include_str!("../../companion/remote.py"),
+            "skills/localtest-companion/SKILL.md": include_str!("../../skills/localtest-companion/SKILL.md"),
         }),
     );
     append_message(&mut companion.output, &broker.output);

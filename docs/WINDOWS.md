@@ -5,6 +5,50 @@ Coder or in that Ubuntu distribution, and your browser can run on Windows.
 The companion depends on Linux systemd, Python, SSH, and Mutagen; a native
 PowerShell/CMD service implementation is not included.
 
+## Guided setup
+
+From the repository root in **Windows PowerShell**:
+
+```powershell
+.\scripts\setup-wsl.ps1
+```
+
+In a portable desktop download, use **Settings → Run guided Ubuntu setup**, or
+run `.\setup\scripts\setup-wsl.ps1` directly. Select the Ubuntu distribution
+by name in Settings if more than one exists.
+The script uses an existing Ubuntu distribution or starts the official WSL
+installer if Ubuntu is missing. Complete any Windows approval, required reboot,
+or Ubuntu first-user setup, then rerun the same command. It does not reboot
+Windows or replace or terminate an existing distribution. Add `-Distribution`
+to select a different installed Ubuntu distribution.
+
+The script installs missing base Ubuntu tools and Localtest for the normal
+Linux user. `-CoderUrl` optionally prepares the Linux Coder CLI and guides its
+login; a Windows login is not copied into WSL. The Coder broker is separate:
+use **Set up Projects & Jobs** in the desktop app to install it, or run
+`bash scripts/install-broker.sh` in the Coder checkout. Either adds the agent
+skill on Coder without enabling a project bridge.
+
+Register a project after checking its supported runtime and required local
+environment. Replace these examples with your real workspace, path, and alias:
+
+```powershell
+.\scripts\setup-wsl.ps1 -Distribution Ubuntu `
+  -CoderUrl https://coder.example.com `
+  -Name myapp -Workspace dev -Remote /home/coder/myapp -SshHost dev.coder `
+  -Port 3000
+```
+
+Registration uses `localtest add`; it does not start the app unless you pass
+`-Start`. For custom apps, pass `-SetupCommand` and `-StartCommand` with the
+project's own commands. Credentials, database configuration, app dependencies
+such as Docker or Node, and the decision to grant Coder agent actions stay with
+the operator. Setup does not copy `.env` files, populate a database, or share
+Edge. On native Ubuntu, use `bash scripts/setup-ubuntu.sh --help` for the
+corresponding CLI.
+
+## Manual setup
+
 ## 1. Prepare WSL from Windows
 
 In **PowerShell**, inspect existing distributions:
@@ -79,7 +123,7 @@ Run **inside Ubuntu in WSL**, not in PowerShell or Git Bash:
 sudo apt update
 sudo apt install -y python3 git openssh-client curl ca-certificates
 mkdir -p ~/src
-git clone https://github.com/morinorabadi/localtest-companion.git ~/src/localtest-companion
+git clone --branch desktop/browser-sharing https://github.com/ammahmoudi/localtest-companion.git ~/src/localtest-companion
 cd ~/src/localtest-companion
 bash companion/install.sh
 export PATH="$HOME/.local/bin:$PATH"
